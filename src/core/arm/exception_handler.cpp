@@ -8,10 +8,7 @@
 #include "common/logging/log.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
-#include "core/hle/kernel/kernel.h"
-#include "core/hle/kernel/process.h"
-#include "core/hle/kernel/thread.h"
-#include "core/memory.h"
+#include "core/arm/recomp/os/os_mem.h"
 
 namespace Core {
 
@@ -62,7 +59,7 @@ static std::string DumpRegisters(const ARM_Interface& core) {
     return out;
 }
 
-static std::string DumpStack(const ARM_Interface& core, Memory::MemorySystem& memory) {
+static std::string DumpStack(const ARM_Interface& core, Os::Mem& memory) {
     std::string out;
     constexpr u32 stack_dump_size = 256;
     const u32 sp = core.GetReg(13);
@@ -105,28 +102,18 @@ static const char* ExceptionTypeToString(ExceptionType type) {
     }
 }
 
+void RecompTraceDumpNow(const char* why); // arm/recomp/arm_recomp.cpp (ACNL_RECOMP_TRACE)
+
 void LogException(System& system, ExceptionType type) {
     if (g_ignore_exceptions_for_session) {
         return;
     }
+    RecompTraceDumpNow("guest exception");
 
     auto& core = system.GetRunningCore();
     auto& memory = system.Memory();
 
     std::string report;
-
-    if (system.KernelRunning()) {
-        auto& kernel = system.Kernel();
-        auto thread = kernel.GetCurrentThreadManager().GetCurrentThread();
-        if (thread) {
-            report +=
-                fmt::format("Thread: {} (ID: {})\n", thread->GetName(), thread->GetThreadId());
-            auto process = thread->owner_process.lock();
-            if (process) {
-                report += fmt::format("Process: {}\n", process->GetName());
-            }
-        }
-    }
 
     report += fmt::format("Exception Type: {}\n\n", ExceptionTypeToString(type));
 

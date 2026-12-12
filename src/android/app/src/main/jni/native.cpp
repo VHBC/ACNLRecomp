@@ -3,18 +3,14 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <chrono>
 #include <codecvt>
 #include <thread>
 #include <dlfcn.h>
 
 #include <android/api-level.h>
 #include <android/native_window_jni.h>
-#include <core/hw/aes/key.h>
-#include <core/loader/smdh.h>
-#include <core/system_titles.h>
 
-#include <core/hle/service/cfg/cfg.h>
-#include "audio_core/dsp_interface.h"
 #include "common/arch.h"
 
 #if CITRA_ARCH(arm64)
@@ -33,27 +29,18 @@
 #include "common/play_time_manager.h"
 #include "common/scm_rev.h"
 #include "common/scope_exit.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "common/string_util.h"
+#include "core/arm/recomp/os/os_parts.h"
+#include "core/arm/recomp/os/os_console.h"
+#include "core/arm/recomp/os/os_lock.h"
 #include "core/core.h"
-#include "core/frontend/applets/default_applets.h"
 #include "core/frontend/camera/factory.h"
-#include "core/hle/service/am/am.h"
-#include "core/hle/service/fs/archive.h"
-#include "core/hle/service/nfc/nfc.h"
-#include "core/hw/unique_data.h"
-#include "core/loader/loader.h"
-#include "core/savestate.h"
-#include "core/zip_pass.h"
-#include "core/system_titles.h"
 #include "jni/android_common/android_common.h"
-#include "jni/applets/mii_selector.h"
-#include "jni/applets/swkbd.h"
 #include "jni/camera/ndk_camera.h"
 #include "jni/camera/still_image_camera.h"
 #include "jni/config.h"
 #include "network/announce_multiplayer_session.h"
-#include "core/loader/ncch.h"
 
 #ifdef ENABLE_OPENGL
 #include "jni/emu_window/emu_window_gl.h"
@@ -71,9 +58,8 @@
 #include "jni/input_manager.h"
 #include "jni/ndk_motion.h"
 #include "multiplayer.h"
-#include "video_core/debug_utils/debug_utils.h"
-#include "video_core/gpu.h"
-#include "video_core/renderer_base.h"
+#include "acnl_video/gpu.h"
+#include "acnl_video/renderer_base.h"
 
 namespace {
 
@@ -100,6 +86,11 @@ jlong ptm_current_title_id = std::numeric_limits<jlong>::max(); // Arbitrary def
 
 std::atomic<bool> stop_run{true};
 std::atomic<bool> pause_emulation{false};
+// ACNL recomp (2026-12-03, A12-4): Close asked for while a start waits for its surface (stop_run is still true then)
+std::atomic<bool> start_cancel{false};
+// ACNL recomp (2026-12-03): the emulation thread exists (from Play until it ends): a game screen recreated during the
+// start must not start a second one
+std::atomic<int> threads_alive{0}; // (a count: a quick Play can start one while the last one still closes)
 
 std::mutex paused_mutex;
 std::mutex running_mutex;
@@ -118,7 +109,7 @@ std::recursive_mutex surface_mutex;
 // Signalled by surfaceChanged() whenever s_surface goes from null to non-null. Used by the
 // System::Init() callback to block the renderer (re)creation (initial boot or a
 // savestate load) until a surface actually exists, instead of giving
-// VideoCore a null ANativeWindow.
+// AcnlVideo a null ANativeWindow.
 std::condition_variable_any surface_cv;
 
 std::string inserted_cartridge;
@@ -151,18 +142,27 @@ static jobject ToJavaCoreError(Core::System::ResultStatus result) {
 
 static bool HandleCoreError(Core::System::ResultStatus result, const std::string& details) {
     JNIEnv* env = IDCache::GetEnvForThread();
-    return env->CallStaticBooleanMethod(IDCache::GetNativeLibraryClass(), IDCache::GetOnCoreError(),
-                                        ToJavaCoreError(result),
-                                        env->NewStringUTF(details.c_str())) != JNI_FALSE;
+    // (the local refs are dropped: this runs inside the session-long run() frame, where they would pile up)
+    jstring j_details = env->NewStringUTF(details.c_str());
+    jobject j_error = ToJavaCoreError(result);
+    const bool go_on = env->CallStaticBooleanMethod(IDCache::GetNativeLibraryClass(),
+                                                    IDCache::GetOnCoreError(), j_error,
+                                                    j_details) != JNI_FALSE;
+    env->DeleteLocalRef(j_error);
+    env->DeleteLocalRef(j_details);
+    return go_on;
 }
 
-static void LoadDiskCacheProgress(VideoCore::LoadCallbackStage stage, int progress, int max,
+static void LoadDiskCacheProgress(AcnlVideo::LoadCallbackStage stage, int progress, int max,
                                   const std::string& object) {
     JNIEnv* env = IDCache::GetEnvForThread();
+    // (one call per cached shader, inside the session-long run() frame: the string's local ref is dropped)
+    jstring j_object = env->NewStringUTF(object.c_str());
     env->CallStaticVoidMethod(IDCache::GetDiskCacheProgressClass(),
                               IDCache::GetDiskCacheLoadProgress(),
                               IDCache::GetJavaLoadCallbackStage(stage), static_cast<jint>(progress),
-                              static_cast<jint>(max), env->NewStringUTF(object.c_str()));
+                              static_cast<jint>(max), j_object);
+    env->DeleteLocalRef(j_object);
 }
 
 static Camera::NDK::Factory* g_ndk_factory{};
@@ -182,7 +182,6 @@ static void TryShutdown() {
     Core::System& system{Core::System::GetInstance()};
 
     system.Shutdown();
-    system.EjectCartridge();
 
     window.reset();
     if (secondary_window) {
@@ -213,15 +212,27 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     Core::System& system{Core::System::GetInstance()};
 
-    if (!inserted_cartridge.empty()) {
-        system.InsertCartridge(inserted_cartridge);
-    }
-
     // Acquired for the whole window/renderer construction below (and released again once
     // system.Load() has finished setting up the renderer), so that a concurrent
     // surfaceChanged/surfaceDestroyed callback from the UI thread cannot release or replace
     // s_surface/s_secondary_surface while they're still being used.
     std::unique_lock<std::recursive_mutex> surface_lock(surface_mutex);
+
+    // ACNL recomp (2026-12-03, A12-4): the start's own steps (AcnlBoot.prepare) run before this, and the surface can
+    // be gone by now (Home or the power button during them). The windows need one: wait for surfaceChanged here,
+    // while surface_lock is the only hold on the mutex (a wait inside System::Init's callback would keep a second
+    // hold and freeze the UI thread), or give up when the game screen is closed meanwhile.
+    if (!s_surface) {
+        LOG_INFO(Frontend, "No surface yet: waiting for one before the game starts");
+        // (in steps, so stopEmulation can set start_cancel without taking the mutex: a Load holds it for seconds)
+        while (!s_surface && !start_cancel) {
+            surface_cv.wait_for(surface_lock, std::chrono::milliseconds(200));
+        }
+        if (!s_surface) {
+            LOG_INFO(Frontend, "The game screen was closed before the game started");
+            return Core::System::ResultStatus::ShutdownRequested;
+        }
+    }
 
     // We also need to lock the surface mutex when System::Init() is called.
     // This is because save state saving and loading may call System::Init
@@ -290,15 +301,14 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     // Forces a config reload on game boot, if the user changed settings in the UI
     Config{};
     // Replace with game-specific settings
-    u64 program_id{};
     FileUtil::SetCurrentRomPath(filepath);
-    auto app_loader = Loader::GetLoader(filepath);
-    if (app_loader) {
-        app_loader->ReadProgramId(program_id);
-        system.RegisterAppLoaderEarly(app_loader);
-    }
+    const u64 program_id = Os::GameTitleIdOf(filepath); // (ACNL recomp: the recomp's own loader)
     system.ApplySettings();
-    Settings::LogSettings();
+    for (const Settings::Entry* entry : Settings::Entries()) { // the settings the game starts with, for the log
+        if (entry->Section() != "Controls") {
+            LOG_INFO(Config, "{}.{}: {}", entry->Section(), entry->Key(), entry->Text());
+        }
+    }
 
     Camera::RegisterFactory("image", std::make_unique<Camera::StillImage::Factory>());
 
@@ -306,20 +316,8 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     g_ndk_factory = ndk_factory.get();
     Camera::RegisterFactory("ndk", std::move(ndk_factory));
 
-    // Register frontend applets
-    Frontend::RegisterDefaultApplets(system);
-    system.RegisterMiiSelector(std::make_shared<MiiSelector::AndroidMiiSelector>());
-    system.RegisterSoftwareKeyboard(std::make_shared<SoftwareKeyboard::AndroidKeyboard>());
-
     // Register microphone permission check
     system.RegisterMicPermissionCheck(&CheckMicPermission);
-
-    // No PICA debugging on Android
-    if (Settings::values.pica_debugging) {
-        Pica::g_debug_context = Pica::DebugContext::Construct();
-    } else {
-        Pica::g_debug_context.reset();
-    }
 
     InputManager::Init();
 
@@ -336,9 +334,10 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     }
 
     stop_run = false;
-    pause_emulation = false;
+    // (2026-12-03, A12-5: pause_emulation is no longer cleared here: a pause asked for while the game loaded, e.g.
+    // Home during the start, holds; acnlStartRequested clears it when Play starts the thread)
 
-    LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
+    LoadDiskCacheProgress(AcnlVideo::LoadCallbackStage::Prepare, 0, 0, "");
 
     system.GPU().ApplyPerProgramSettings(program_id);
 
@@ -346,9 +345,13 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
                                                                    &LoadDiskCacheProgress);
 
-    LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
+    LoadDiskCacheProgress(AcnlVideo::LoadCallbackStage::Complete, 0, 0, "");
 
-    SCOPE_EXIT({ TryShutdown(); });
+    // (2026-12-03, A12-10: stop_run is set on every way out, so isRunning() is false once the game is gone)
+    SCOPE_EXIT({
+        stop_run = true;
+        TryShutdown();
+    });
 
     system.RegisterCoreLoopThreadId();
 
@@ -376,10 +379,10 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
                 }
             }
         } else {
-            // Ensure no audio bleeds out while game is paused
-            const float volume = Settings::values.volume.GetValue();
-            SCOPE_EXIT({ Settings::values.volume = volume; });
-            Settings::values.volume = 0;
+            // Ensure no audio bleeds out while game is paused (2026-12-03, A12-7: by the mute flag, which is not a
+            // setting: a volume chosen during the pause is kept, it was put back to the old one on resume)
+            Settings::values.audio_muted = true;
+            SCOPE_EXIT({ Settings::values.audio_muted = false; });
 
             std::unique_lock pause_lock{paused_mutex};
             running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
@@ -566,176 +569,32 @@ void Java_org_citra_citra_1emu_NativeLibrary_swapScreens([[maybe_unused]] JNIEnv
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_areKeysAvailable([[maybe_unused]] JNIEnv* env,
                                                                   [[maybe_unused]] jobject obj) {
-    HW::AES::InitKeys();
-    return HW::AES::IsKeyXAvailable(HW::AES::KeySlotID::NCCHSecure1) &&
-           HW::AES::IsKeyXAvailable(HW::AES::KeySlotID::NCCHSecure2);
+    return JNI_TRUE; // (ACNL recomp: no key store; the recomp's own loader reads unencrypted game files)
 }
 
 jstring Java_org_citra_citra_1emu_NativeLibrary_getHomeMenuPath(JNIEnv* env,
                                                                 [[maybe_unused]] jobject obj,
                                                                 jint region) {
-    const std::string path = Core::GetHomeMenuNcchPath(region);
-    if (FileUtil::Exists(path)) {
-        return ToJString(env, path);
-    }
-    return ToJString(env, "");
+    return ToJString(env, ""); // (ACNL recomp: no system files)
 }
 
-static CompressionStatus GetCompressFileInfo(Loader::AppLoader::CompressFileInfo& out_info,
-                                             size_t& out_frame_size, const std::string& filepath,
-                                             bool compress) {
 
-    if (Service::FS::IsInstalledApplication(filepath)) {
-        return CompressionStatus::Installed_Application;
-    }
-
-    Loader::AppLoader::CompressFileInfo compress_info{};
-    compress_info.is_supported = false;
-    size_t frame_size{};
-    auto loader = Loader::GetLoader(filepath);
-    if (loader) {
-        compress_info = loader->GetCompressFileInfo();
-        frame_size = FileUtil::Z3DSWriteIOFile::DEFAULT_FRAME_SIZE;
-    } else {
-        bool is_compressed = false;
-        if (Service::AM::CheckCIAToInstall(filepath, is_compressed, compress ? true : false) ==
-            Service::AM::InstallStatus::Success) {
-            compress_info.is_supported = true;
-            compress_info.is_compressed = is_compressed;
-            compress_info.recommended_compressed_extension = "zcia";
-            compress_info.recommended_uncompressed_extension = "cia";
-            compress_info.underlying_magic = std::array<u8, 4>({'C', 'I', 'A', '\0'});
-            frame_size = FileUtil::Z3DSWriteIOFile::DEFAULT_CIA_FRAME_SIZE;
-            if (compress) {
-                auto meta_info = Service::AM::GetCIAInfos(filepath);
-                if (meta_info.Succeeded()) {
-                    const auto& meta_info_val = meta_info.Unwrap();
-                    std::vector<u8> value(sizeof(Service::AM::TitleInfo));
-                    memcpy(value.data(), &meta_info_val.first, sizeof(Service::AM::TitleInfo));
-                    compress_info.default_metadata.emplace("titleinfo", value);
-                    if (meta_info_val.second) {
-                        value.resize(sizeof(Loader::SMDH));
-                        memcpy(value.data(), meta_info_val.second.get(), sizeof(Loader::SMDH));
-                        compress_info.default_metadata.emplace("smdh", value);
-                    }
-                }
-            }
-        }
-    }
-
-    if (!compress_info.is_supported) {
-        LOG_ERROR(Frontend,
-                  "Error {} file {}, the selected file is not a compatible 3DS ROM format or is "
-                  "encrypted.",
-                  compress ? "compressing" : "decompressing", filepath);
-        return compress ? CompressionStatus::Compress_Unsupported
-                        : CompressionStatus::Decompress_Unsupported;
-    }
-    if (compress_info.is_compressed && compress) {
-        LOG_ERROR(Frontend, "Error compressing file {}, the selected file is already compressed",
-                  filepath);
-        return CompressionStatus::Compress_AlreadyCompressed;
-    }
-    if (!compress_info.is_compressed && !compress) {
-        LOG_ERROR(Frontend,
-                  "Error decompressing file {}, the selected file is already decompressed",
-                  filepath);
-        return CompressionStatus::Decompress_NotCompressed;
-    }
-
-    out_info = compress_info;
-    out_frame_size = frame_size;
-    return CompressionStatus::Success;
-}
 
 jint Java_org_citra_citra_1emu_NativeLibrary_compressFileNative(JNIEnv* env, jobject obj,
                                                                 jstring j_input_path,
                                                                 jstring j_output_path) {
-    const std::string input_path = GetJString(env, j_input_path);
-    const std::string output_path = GetJString(env, j_output_path);
-
-    Loader::AppLoader::CompressFileInfo compress_info{};
-    size_t frame_size{};
-    CompressionStatus stat = GetCompressFileInfo(compress_info, frame_size, input_path, true);
-    if (stat != CompressionStatus::Success) {
-        return static_cast<jint>(stat);
-    }
-
-    auto progress = [](std::size_t processed, std::size_t total) {
-        JNIEnv* env = IDCache::GetEnvForThread();
-        env->CallStaticVoidMethod(IDCache::GetNativeLibraryClass(),
-                                  IDCache::GetCompressProgressMethod(), static_cast<jlong>(total),
-                                  static_cast<jlong>(processed));
-    };
-
-    bool success =
-        FileUtil::CompressZ3DSFile(input_path, output_path, compress_info.underlying_magic,
-                                   frame_size, progress, compress_info.default_metadata);
-    if (!success) {
-        FileUtil::Delete(output_path);
-        return static_cast<jint>(CompressionStatus::Compress_Failed);
-    }
-
-    return static_cast<jint>(CompressionStatus::Success);
+    return static_cast<jint>(CompressionStatus::Compress_Unsupported); // (ACNL recomp: no game file packing)
 }
 
 jint Java_org_citra_citra_1emu_NativeLibrary_decompressFileNative(JNIEnv* env, jobject obj,
                                                                   jstring j_input_path,
                                                                   jstring j_output_path) {
-    const std::string input_path = GetJString(env, j_input_path);
-    const std::string output_path = GetJString(env, j_output_path);
-
-    Loader::AppLoader::CompressFileInfo compress_info{};
-    size_t frame_size{};
-    CompressionStatus stat = GetCompressFileInfo(compress_info, frame_size, input_path, false);
-    if (stat != CompressionStatus::Success) {
-        return static_cast<jint>(stat);
-    }
-
-    auto progress = [](std::size_t processed, std::size_t total) {
-        JNIEnv* env = IDCache::GetEnvForThread();
-        env->CallStaticVoidMethod(IDCache::GetNativeLibraryClass(),
-                                  IDCache::GetCompressProgressMethod(), static_cast<jlong>(total),
-                                  static_cast<jlong>(processed));
-    };
-
-    bool success = FileUtil::DeCompressZ3DSFile(input_path, output_path, progress);
-    if (!success) {
-        FileUtil::Delete(output_path);
-        return static_cast<jint>(CompressionStatus::Decompress_Failed);
-    }
-
-    return static_cast<jint>(CompressionStatus::Success);
+    return static_cast<jint>(CompressionStatus::Decompress_Unsupported); // (ACNL recomp: no game file packing)
 }
 
 jstring Java_org_citra_citra_1emu_NativeLibrary_getRecommendedExtension(
     JNIEnv* env, jobject obj, jstring j_input_path, jboolean j_should_compress) {
-    const std::string input_path = GetJString(env, j_input_path);
-
-    std::string compressed_ext;
-    std::string uncompressed_ext;
-
-    auto loader = Loader::GetLoader(input_path);
-    if (loader) {
-        auto compress_info = loader->GetCompressFileInfo();
-        if (compress_info.is_supported) {
-            compressed_ext = compress_info.recommended_compressed_extension;
-            uncompressed_ext = compress_info.recommended_uncompressed_extension;
-        }
-    } else {
-        bool is_compressed = false;
-        if (Service::AM::CheckCIAToInstall(input_path, is_compressed, true) ==
-            Service::AM::InstallStatus::Success) {
-            compressed_ext = "zcia";
-            uncompressed_ext = "cia";
-        }
-    }
-
-    if (compressed_ext.empty()) {
-        return env->NewStringUTF("");
-    }
-
-    return env->NewStringUTF(j_should_compress ? compressed_ext.c_str() : uncompressed_ext.c_str());
+    return env->NewStringUTF("");
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_setUserDirectory(JNIEnv* env,
@@ -746,104 +605,46 @@ void Java_org_citra_citra_1emu_NativeLibrary_setUserDirectory(JNIEnv* env,
 
 jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getInstalledGamePathsImpl(
     JNIEnv* env, [[maybe_unused]] jclass clazz) {
-    std::vector<std::string> games;
-    Service::FS::MediaType media_type;
-    const FileUtil::DirectoryEntryCallable ScanDir = [&games, &ScanDir, &media_type](
-                                                         u64*, const std::string& directory,
-                                                         const std::string& virtual_name) {
-        std::string path = directory + virtual_name;
-        if (FileUtil::IsDirectory(path)) {
-            path += '/';
-            FileUtil::ForeachDirectoryEntry(nullptr, path, ScanDir);
-        } else {
-            if (!FileUtil::Exists(path))
-                return false;
-            auto loader = Loader::GetLoader(path);
-            if (loader) {
-                bool executable{};
-                const Loader::ResultStatus result = loader->IsExecutable(executable);
-                if (Loader::ResultStatus::Success == result && executable) {
-                    games.emplace_back(path + "|" + std::to_string(static_cast<int>(media_type)));
-                }
-            }
-        }
-        return true;
-    };
-    media_type = Service::FS::MediaType::SDMC;
-    ScanDir(nullptr, "",
-            FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir) +
-                "Nintendo "
-                "3DS/00000000000000000000000000000000/"
-                "00000000000000000000000000000000/title/00040000");
-    media_type = Service::FS::MediaType::NAND;
-    ScanDir(nullptr, "",
-            FileUtil::GetUserPath(FileUtil::UserPath::NANDDir) +
-                "00000000000000000000000000000000/title/00040010");
-    jobjectArray jgames = env->NewObjectArray(static_cast<jsize>(games.size()),
-                                              env->FindClass("java/lang/String"), nullptr);
-    for (jsize i = 0; i < games.size(); ++i)
-        env->SetObjectArrayElement(jgames, i, env->NewStringUTF(games[i].c_str()));
-    return jgames;
+    // (ACNL recomp: no installed titles; the game is a card image the recomp's own loader reads)
+    return env->NewObjectArray(0, env->FindClass("java/lang/String"), nullptr);
 }
 
 jlongArray Java_org_citra_citra_1emu_NativeLibrary_getSystemTitleIds(JNIEnv* env,
                                                                      [[maybe_unused]] jobject obj,
                                                                      jint system_type,
                                                                      jint region) {
-    const auto mode = static_cast<Core::SystemTitleSet>(system_type);
-    const std::vector<u64> titles = Core::GetSystemTitleIds(mode, region);
-    jlongArray jTitles = env->NewLongArray(titles.size());
-    env->SetLongArrayRegion(jTitles, 0, titles.size(),
-                            reinterpret_cast<const jlong*>(titles.data()));
-    return jTitles;
+    return env->NewLongArray(0); // (ACNL recomp: no system files)
 }
 
 jbooleanArray Java_org_citra_citra_1emu_NativeLibrary_areSystemTitlesInstalled(
     JNIEnv* env, [[maybe_unused]] jobject obj) {
-    const auto installed = Core::AreSystemTitlesInstalled();
-    jbooleanArray jInstalled = env->NewBooleanArray(2);
-    jboolean* elements = env->GetBooleanArrayElements(jInstalled, nullptr);
-
-    elements[0] = installed.first ? JNI_TRUE : JNI_FALSE;
-    elements[1] = installed.second ? JNI_TRUE : JNI_FALSE;
-
-    env->ReleaseBooleanArrayElements(jInstalled, elements, 0);
-
-    return jInstalled;
+    return env->NewBooleanArray(2); // (ACNL recomp: no system files: both false)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_uninstallSystemFiles(JNIEnv* env,
                                                                   [[maybe_unused]] jobject obj,
-                                                                  jboolean old3ds) {
-    Core::UninstallSystemFiles(old3ds ? Core::SystemTitleSet::Old3ds
-                                      : Core::SystemTitleSet::New3ds);
-}
+                                                                  jboolean old3ds) {}
 
 jobject Java_org_citra_citra_1emu_NativeLibrary_downloadTitleFromNus([[maybe_unused]] JNIEnv* env,
                                                                      [[maybe_unused]] jobject obj,
                                                                      jlong title) {
-    [[maybe_unused]] const auto title_id = static_cast<u64>(title);
-    Service::AM::InstallStatus status = Service::AM::InstallFromNus(title_id);
-    if (status != Service::AM::InstallStatus::Success) {
-        return IDCache::GetJavaCiaInstallStatus(status);
-    }
-    return IDCache::GetJavaCiaInstallStatus(Service::AM::InstallStatus::Success);
+    return IDCache::GetJavaCiaInstallStatus(Service::AM::InstallStatus::ErrorInvalid); // (no title installer)
 }
 
 jint Java_org_citra_citra_1emu_NativeLibrary_importZipPass(JNIEnv *env, jobject thiz, jstring path) {
-    return Core::importZipPass(GetJString(env, path));
+    return 0; // (ACNL recomp: ZipPass is gone with the emulator's CECD service)
 }
 
 jint Java_org_citra_citra_1emu_NativeLibrary_importQueuedZipPass(JNIEnv *env, jobject thiz) {
-    return Core::importQueuedZipPass();
+    return 0; // (ACNL recomp: ZipPass is gone with the emulator's CECD service)
 }
 
 jint Java_org_citra_citra_1emu_NativeLibrary_exportZipPass(JNIEnv *env, jobject thiz, jstring path) {
-    return Core::exportZipPass(GetJString(env, path));
+    return 0; // (ACNL recomp: ZipPass is gone with the emulator's CECD service)
 }
 
 jint Java_org_citra_citra_1emu_NativeLibrary_clearStreetPassConfig(JNIEnv *env, jobject thiz) {
-    return Core::clearStreetPassConfig();
+    return 0; // (ACNL recomp: ZipPass is gone with the emulator's CECD service)
 }
 
 [[maybe_unused]] static bool CheckKgslPresent() {
@@ -888,6 +689,8 @@ void Java_org_citra_citra_1emu_NativeLibrary_pauseEmulation([[maybe_unused]] JNI
 
 void Java_org_citra_citra_1emu_NativeLibrary_stopEmulation([[maybe_unused]] JNIEnv* env,
                                                            [[maybe_unused]] jobject obj) {
+    start_cancel = true; // (a start still waiting for its surface gives up: A12-4)
+    surface_cv.notify_all();
     if (stop_run.exchange(true)) {
         // stop_run was already true
         return;
@@ -909,20 +712,24 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_isRunning([[maybe_unused]] JNIE
 
 jlong Java_org_citra_citra_1emu_NativeLibrary_getRunningTitleId([[maybe_unused]] JNIEnv* env,
                                                                 [[maybe_unused]] jobject obj) {
-    u64 title_id{};
-    Core::System::GetInstance().GetAppLoader().ReadProgramId(title_id);
-    return static_cast<jlong>(title_id);
+    return static_cast<jlong>(Core::System::GetInstance().TitleId());
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_onGamePadEvent([[maybe_unused]] JNIEnv* env,
                                                                 [[maybe_unused]] jobject obj,
                                                                 [[maybe_unused]] jstring j_device,
                                                                 jint j_button, jint action) {
+    // (2026-12-03, A12-10: the handlers are gone once the game closes; see onTouchEvent)
+    std::unique_lock lock(surface_mutex, std::try_to_lock);
+    auto* handler = lock ? InputManager::ButtonHandler() : nullptr;
+    if (!handler) {
+        return JNI_FALSE;
+    }
     bool consumed{};
     if (action) {
-        consumed = InputManager::ButtonHandler()->PressKey(j_button);
+        consumed = handler->PressKey(j_button);
     } else {
-        consumed = InputManager::ButtonHandler()->ReleaseKey(j_button);
+        consumed = handler->ReleaseKey(j_button);
     }
 
     return static_cast<jboolean>(consumed);
@@ -930,13 +737,10 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_onGamePadEvent([[maybe_unused]]
 
 jstring Java_org_citra_citra_1emu_NativeLibrary_getSystemUsername(JNIEnv* env,
                                                                   [[maybe_unused]] jobject obj) {
-    auto& system = Core::System::GetInstance();
-    auto username = Service::CFG::GetModule(system)->GetUsername();
-    return ToJString(env, Common::UTF16ToUTF8(username));
+    return ToJString(env, Os::Console::Username());
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_resetProgramId(JNIEnv *env, jobject thiz) {
-    Loader::resetProgramId();
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_onGamePadMoveEvent(
@@ -955,20 +759,30 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_onGamePadMoveEvent(
         x /= r;
         y /= r;
     }
-    return static_cast<jboolean>(InputManager::AnalogHandler()->MoveJoystick(axis, x, y));
+    std::unique_lock lock(surface_mutex, std::try_to_lock); // (A12-10)
+    auto* handler = lock ? InputManager::AnalogHandler() : nullptr;
+    return static_cast<jboolean>(handler && handler->MoveJoystick(axis, x, y));
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_onGamePadAxisEvent(
     [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, [[maybe_unused]] jstring j_device,
     jint axis_id, jfloat axis_val) {
-    return static_cast<jboolean>(
-        InputManager::ButtonHandler()->AnalogButtonEvent(axis_id, axis_val));
+    std::unique_lock lock(surface_mutex, std::try_to_lock); // (A12-10)
+    auto* handler = lock ? InputManager::ButtonHandler() : nullptr;
+    return static_cast<jboolean>(handler && handler->AnalogButtonEvent(axis_id, axis_val));
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_onTouchEvent([[maybe_unused]] JNIEnv* env,
                                                               [[maybe_unused]] jobject obj,
                                                               jfloat x, jfloat y,
                                                               jboolean pressed) {
+    // (2026-12-03, A12-10: a finger still on the screen while the game closes reached a destroyed window. The
+    // shutdown resets the window and the input handlers under surface_mutex; it is only tried here, since a start
+    // holds it for seconds and the UI thread must not wait: a touch during that is dropped)
+    std::unique_lock lock(surface_mutex, std::try_to_lock);
+    if (!lock || !window) {
+        return JNI_FALSE;
+    }
     return static_cast<jboolean>(
         window->OnTouchEvent(static_cast<int>(x + 0.5), static_cast<int>(y + 0.5), pressed));
 }
@@ -976,14 +790,18 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_onTouchEvent([[maybe_unused]] J
 void Java_org_citra_citra_1emu_NativeLibrary_onTouchMoved([[maybe_unused]] JNIEnv* env,
                                                           [[maybe_unused]] jobject obj, jfloat x,
                                                           jfloat y) {
-    window->OnTouchMoved((int)x, (int)y);
+    std::unique_lock lock(surface_mutex, std::try_to_lock); // (A12-10)
+    if (lock && window) {
+        window->OnTouchMoved((int)x, (int)y);
+    }
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_onSecondaryTouchEvent([[maybe_unused]] JNIEnv* env,
                                                                        [[maybe_unused]] jobject obj,
                                                                        jfloat x, jfloat y,
                                                                        jboolean pressed) {
-    if (!secondary_window) {
+    std::unique_lock lock(surface_mutex, std::try_to_lock); // (A12-10)
+    if (!lock || !secondary_window) {
         return JNI_FALSE;
     }
     return static_cast<jboolean>(secondary_window->OnTouchEvent(
@@ -993,36 +811,21 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_onSecondaryTouchEvent([[maybe_u
 void Java_org_citra_citra_1emu_NativeLibrary_onSecondaryTouchMoved([[maybe_unused]] JNIEnv* env,
                                                                    [[maybe_unused]] jobject obj,
                                                                    jfloat x, jfloat y) {
-    if (secondary_window) {
+    std::unique_lock lock(surface_mutex, std::try_to_lock); // (A12-10)
+    if (lock && secondary_window) {
         secondary_window->OnTouchMoved((int)x, (int)y);
     }
 }
 
 jlong Java_org_citra_citra_1emu_NativeLibrary_getTitleId(JNIEnv* env, [[maybe_unused]] jobject obj,
                                                          jstring j_filename) {
-    std::string filepath = GetJString(env, j_filename);
-    const auto loader = Loader::GetLoader(filepath);
-
-    u64 title_id{};
-    if (loader) {
-        loader->ReadProgramId(title_id);
-    }
-    return static_cast<jlong>(title_id);
+    return static_cast<jlong>(Os::GameTitleIdOf(GetJString(env, j_filename)));
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_getIsSystemTitle(JNIEnv* env,
                                                                   [[maybe_unused]] jobject obj,
                                                                   jstring path) {
-    const std::string filepath = GetJString(env, path);
-    const auto loader = Loader::GetLoader(filepath);
-
-    // Since we also read through invalid file extensions, we have to check if the loader is valid
-    if (loader == nullptr) {
-        return false;
-    }
-
-    u64 program_id = 0;
-    loader->ReadProgramId(program_id);
+    const u64 program_id = Os::GameTitleIdOf(GetJString(env, path));
     return ((program_id >> 32) & 0xFFFFFFFF) == 0x00040010;
 }
 
@@ -1050,12 +853,6 @@ void Java_org_citra_citra_1emu_NativeLibrary_reloadSettings([[maybe_unused]] JNI
                                                             [[maybe_unused]] jobject obj) {
     Config{};
     Core::System& system{Core::System::GetInstance()};
-
-    // Replace with game-specific settings
-    if (system.IsPoweredOn()) {
-        u64 program_id{};
-        system.GetAppLoader().ReadProgramId(program_id);
-    }
 
     if (multiplayer) {
         multiplayer->UpdateCredentials();
@@ -1102,6 +899,36 @@ void Java_org_citra_citra_1emu_NativeLibrary_run__Ljava_lang_String_2(JNIEnv* en
     }
 }
 
+// ACNL recomp (2026-12-03): Play starts the emulation thread (EmulationFragment, UI thread). A Close or a pause from
+// an earlier start no longer counts (A12-4, A12-5).
+void Java_org_citra_citra_1emu_NativeLibrary_acnlStartRequested([[maybe_unused]] JNIEnv* env,
+                                                                [[maybe_unused]] jobject obj) {
+    start_cancel = false;
+    pause_emulation = false;
+    ++threads_alive;
+}
+
+void Java_org_citra_citra_1emu_NativeLibrary_acnlThreadEnded([[maybe_unused]] JNIEnv* env,
+                                                             [[maybe_unused]] jobject obj) {
+    --threads_alive;
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_acnlThreadAlive([[maybe_unused]] JNIEnv* env,
+                                                                 [[maybe_unused]] jobject obj) {
+    return static_cast<jboolean>(threads_alive.load() > 0);
+}
+
+// ACNL recomp (2026-12-03, A12-11): the first step of a start (AcnlBoot.prepare, emulation thread): an earlier game
+// still closing is waited for, so the town backup and the save redirect don't overlap its shutdown
+void Java_org_citra_citra_1emu_NativeLibrary_acnlWaitStopped([[maybe_unused]] JNIEnv* env,
+                                                             [[maybe_unused]] jobject obj) {
+    if (!stop_run) {
+        stop_run = true;
+        running_cv.notify_all();
+    }
+    std::scoped_lock lock(running_mutex);
+}
+
 void Java_org_citra_citra_1emu_NativeLibrary_reloadCameraDevices([[maybe_unused]] JNIEnv* env,
                                                                  [[maybe_unused]] jobject obj) {
     if (g_ndk_factory) {
@@ -1111,13 +938,14 @@ void Java_org_citra_citra_1emu_NativeLibrary_reloadCameraDevices([[maybe_unused]
 
 jstring Java_org_citra_citra_1emu_NativeLibrary_getProgramId([[maybe_unused]] JNIEnv* env,
                                                              [[maybe_unused]] jobject obj) {
-    return ToJString(env, Loader::getProgramId());
+    const auto& system = Core::System::GetInstance();
+    return ToJString(env, system.IsPoweredOn() ? fmt::format("{:016X}", system.TitleId()) : std::string{});
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_makeAmiibo(JNIEnv* env,
                                                             [[maybe_unused]] jobject obj,
                                                             jstring id, jstring filepath) {
-    return Service::NFC::makeAmiiboFile(GetJString(env, id), GetJString(env, filepath));
+    return Os::MakeAmiiboFile(GetJString(env, id), GetJString(env, filepath));
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_loadAmiibo(JNIEnv* env,
@@ -1125,25 +953,23 @@ jboolean Java_org_citra_citra_1emu_NativeLibrary_loadAmiibo(JNIEnv* env,
                                                             jstring j_file) {
     std::string filepath = GetJString(env, j_file);
     Core::System& system{Core::System::GetInstance()};
-    Service::SM::ServiceManager& sm = system.ServiceManager();
-    auto nfc = sm.GetService<Service::NFC::Module::Interface>("nfc:u");
+    Os::AmiiboMenu nfc(system); // (ACNL recomp: the amiibo reader in use, the emulator's or its own)
     if (nfc == nullptr) {
         return static_cast<jboolean>(false);
     }
 
-    return static_cast<jboolean>(nfc->LoadAmiibo(filepath));
+    return static_cast<jboolean>(nfc->LoadAmiibo(filepath)); // (done on the game's thread: no lock, os_parts.h)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_removeAmiibo([[maybe_unused]] JNIEnv* env,
                                                           [[maybe_unused]] jobject obj) {
     Core::System& system{Core::System::GetInstance()};
-    Service::SM::ServiceManager& sm = system.ServiceManager();
-    auto nfc = sm.GetService<Service::NFC::Module::Interface>("nfc:u");
+    Os::AmiiboMenu nfc(system);
     if (nfc == nullptr) {
         return;
     }
 
-    nfc->RemoveAmiibo();
+    nfc->RemoveAmiibo(); // (done on the game's thread: no lock, os_parts.h)
 }
 
 // init multiplayer class
@@ -1153,8 +979,8 @@ Java_org_citra_citra_1emu_NativeLibrary_initMultiplayer(JNIEnv* env, [[maybe_unu
         return;
     }
 
-    announce_multiplayer_session = std::make_shared<Network::AnnounceMultiplayerSession>(
-        Service::CFG::GetUsername(Core::System::GetInstance()));
+    announce_multiplayer_session =
+        std::make_shared<Network::AnnounceMultiplayerSession>(Os::Console::Username());
 
     multiplayer = std::make_unique<AndroidMultiplayer>(Core::System::GetInstance(),
                                                        announce_multiplayer_session);
@@ -1235,58 +1061,22 @@ JNIEXPORT void JNICALL Java_org_citra_citra_1emu_utils_NetPlayManager_netPlayUnb
 
 JNIEXPORT jobject JNICALL Java_org_citra_citra_1emu_utils_CiaInstallWorker_installCIA(
     JNIEnv* env, jobject jobj, jstring jpath) {
-    std::string path = GetJString(env, jpath);
-    Service::AM::InstallStatus res = Service::AM::InstallCIA(
-        path, [env, jobj](std::size_t total_bytes_read, std::size_t file_size) {
-            env->CallVoidMethod(jobj, IDCache::GetCiaInstallHelperSetProgress(),
-                                static_cast<jint>(file_size), static_cast<jint>(total_bytes_read));
-        });
-
-    return IDCache::GetJavaCiaInstallStatus(res);
+    return IDCache::GetJavaCiaInstallStatus(Service::AM::InstallStatus::ErrorInvalid); // (no title installer)
 }
 
 jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getSavestateInfo(
     JNIEnv* env, [[maybe_unused]] jobject obj) {
-    const jclass date_class = env->FindClass("java/util/Date");
-    const auto date_constructor = env->GetMethodID(date_class, "<init>", "(J)V");
-
-    const jclass savestate_info_class = IDCache::GetSavestateInfoClass();
-    const auto slot_field = env->GetFieldID(savestate_info_class, "slot", "I");
-    const auto date_field = env->GetFieldID(savestate_info_class, "time", "Ljava/util/Date;");
-
-    const Core::System& system{Core::System::GetInstance()};
-    if (!system.IsPoweredOn()) {
-        return nullptr;
-    }
-
-    u64 title_id;
-    if (system.GetAppLoader().ReadProgramId(title_id) != Loader::ResultStatus::Success) {
-        return nullptr;
-    }
-
-    const auto savestates = Core::ListSaveStates(title_id, system.Movie().GetCurrentMovieID());
-    const jobjectArray array =
-        env->NewObjectArray(static_cast<jsize>(savestates.size()), savestate_info_class, nullptr);
-    for (std::size_t i = 0; i < savestates.size(); ++i) {
-        const jobject object = env->AllocObject(savestate_info_class);
-        env->SetIntField(object, slot_field, static_cast<jint>(savestates[i].slot));
-        env->SetObjectField(object, date_field,
-                            env->NewObject(date_class, date_constructor,
-                                           static_cast<jlong>(savestates[i].time * 1000)));
-
-        env->SetObjectArrayElement(array, i, object);
-    }
-    return array;
+    return nullptr; // (ACNL recomp: no save states; the game menu hides its save state item)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_saveState([[maybe_unused]] JNIEnv* env,
                                                        [[maybe_unused]] jobject obj, jint slot) {
-    Core::System::GetInstance().SendSignal(Core::System::Signal::Save, slot);
+    // (ACNL recomp: no save states on the recomp's own system)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* env,
                                                        [[maybe_unused]] jobject obj, jint slot) {
-    Core::System::GetInstance().SendSignal(Core::System::Signal::Load, slot);
+    // (ACNL recomp: no save states on the recomp's own system)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_logDeviceInfo([[maybe_unused]] JNIEnv* env,
@@ -1299,11 +1089,11 @@ void Java_org_citra_citra_1emu_NativeLibrary_logDeviceInfo([[maybe_unused]] JNIE
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_isFullConsoleLinked(JNIEnv* env, jobject obj) {
-    return HW::UniqueData::IsFullConsoleLinked();
+    return JNI_FALSE; // (ACNL recomp: no console data)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_unlinkConsole(JNIEnv* env, jobject obj) {
-    HW::UniqueData::UnlinkConsole();
+    // (ACNL recomp: no console data)
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_setTemporaryFrameLimit(JNIEnv* env, jobject obj,
@@ -1350,15 +1140,7 @@ void Java_org_citra_citra_1emu_NativeLibrary_setInsertedCartridge(JNIEnv* env, j
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_uninstallTitle(JNIEnv* env, jobject obj,
                                                                 jlong j_titleid, jint j_mediatype) {
-    const auto titleid = static_cast<u64>(j_titleid);
-    const auto result =
-        Service::AM::UninstallProgram(static_cast<Service::FS::MediaType>(j_mediatype), titleid);
-    if (result.IsError()) {
-        LOG_ERROR(Frontend, "Failed to uninstall '{}': 0x{:08X}", std::to_string(titleid),
-                  result.raw);
-        return false;
-    }
-    return true;
+    return false; // (ACNL recomp: no installed titles)
 }
 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_nativeFileExists(JNIEnv* env, jobject obj,

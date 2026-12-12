@@ -7,10 +7,19 @@
 #include <memory>
 #include <type_traits>
 #include <jni.h>
-#include "video_core/rasterizer_interface.h"
+#include "acnl_video/rasterizer_interface.h"
 
 namespace Service::AM {
-enum class InstallStatus : u32;
+/// What a title install answered (the emulator's am service's values; ACNL recomp: there is no installer any more,
+/// the Kotlin side still maps these)
+enum class InstallStatus : u32 {
+    Success,
+    ErrorFailedToOpenFile,
+    ErrorFileNotFound,
+    ErrorAborted,
+    ErrorInvalid,
+    ErrorEncrypted,
+};
 } // namespace Service::AM
 
 namespace IDCache {
@@ -42,7 +51,7 @@ jfieldID GetGameInfoPointer();
 jclass GetDiskCacheProgressClass();
 jmethodID GetDiskCacheLoadProgress();
 jmethodID GetCompressProgressMethod();
-jobject GetJavaLoadCallbackStage(VideoCore::LoadCallbackStage stage);
+jobject GetJavaLoadCallbackStage(AcnlVideo::LoadCallbackStage stage);
 
 jclass GetCiaInstallHelperClass();
 jmethodID GetCiaInstallHelperSetProgress();

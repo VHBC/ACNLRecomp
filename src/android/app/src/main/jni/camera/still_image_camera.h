@@ -11,7 +11,9 @@
 #include "common/common_types.h"
 #include "core/frontend/camera/factory.h"
 #include "core/frontend/camera/interface.h"
-#include "core/hle/service/cam/cam.h"
+#include "common/assert.h"
+#include "common/logging/log.h"
+#include "core/types3ds/cam.h"
 #include "jni/id_cache.h"
 
 namespace Camera::StillImage {

@@ -5,7 +5,7 @@
 
 #include "common/linux/gamemode.h"
 #include "common/logging/log.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 
 namespace Common::Linux {
 

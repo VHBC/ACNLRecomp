@@ -1,22 +1,15 @@
 add_library(citra-android SHARED
+    acnl_native.cpp
     android_common/android_common.cpp
     android_common/android_common.h
-    applets/mii_selector.cpp
-    applets/mii_selector.h
-    applets/swkbd.cpp
-    applets/swkbd.h
     input_manager.cpp
     input_manager.h
     camera/ndk_camera.cpp
     camera/ndk_camera.h
     camera/still_image_camera.cpp
     camera/still_image_camera.h
-    cheats/cheat.cpp
-    cheats/cheat.h
-    cheats/cheat_engine.cpp
     config.cpp
     config.h
-    default_ini.h
     emu_window/emu_window.cpp
     emu_window/emu_window.h
     game_info.cpp
@@ -34,8 +27,8 @@ add_library(citra-android SHARED
     native_log.cpp
 )
 
-target_link_libraries(citra-android PRIVATE audio_core citra_common citra_core input_common network)
-target_link_libraries(citra-android PRIVATE android camera2ndk inih jnigraphics log mediandk yuv)
+target_link_libraries(citra-android PRIVATE acnl_audio acnl_common acnl_core acnl_input network acnl_video)
+target_link_libraries(citra-android PRIVATE android camera2ndk jnigraphics log mediandk yuv)
 
 if (ENABLE_OPENGL)
     target_sources(citra-android PRIVATE

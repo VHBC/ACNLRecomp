@@ -5,7 +5,7 @@
 #include <cmath>
 
 #include "common/assert.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "core/3ds.h"
 #include "core/frontend/framebuffer_layout.h"
 

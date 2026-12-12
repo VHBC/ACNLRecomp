@@ -14,8 +14,4 @@ class System;
 template <>
 System& Global();
 
-class Timing;
-template <>
-Timing& Global();
-
 } // namespace Core

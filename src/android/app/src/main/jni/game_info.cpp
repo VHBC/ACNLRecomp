@@ -3,22 +3,18 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <vector>
 
 #include "common/string_util.h"
-#include "core/hle/service/am/am.h"
-#include "core/hle/service/fs/archive.h"
-#include "core/loader/loader.h"
-#include "core/loader/smdh.h"
+#include "core/arm/recomp/os/os_parts.h"
+#include "core/types3ds/smdh.h"
 #include "jni/android_common/android_common.h"
 #include "jni/id_cache.h"
-#include "core/hle/service/cecd/cecd.h"
 
 namespace {
-
-static constexpr u64 UPDATE_TID_HIGH = 0x0004000e00000000;
 
 struct GameInfoData {
     Loader::SMDH smdh;
@@ -29,70 +25,21 @@ struct GameInfoData {
     bool is_insertable = false;
 };
 
+/// (ACNL recomp: read by the recomp's own loader, which reads unencrypted card images (.3ds) only)
 GameInfoData* GetNewGameInfoData(const std::string& path) {
-    std::unique_ptr<Loader::AppLoader> loader = Loader::GetLoader(path);
-    u64 program_id = 0;
-    bool is_encrypted = false;
-    Loader::ResultStatus result{};
-    if (loader) {
-        result = loader->ReadProgramId(program_id);
-        if (result == Loader::ResultStatus::ErrorNotImplemented) {
-            // This can happen for 3DSX and ELF files.
-            program_id = 0;
-            result = Loader::ResultStatus::Success;
-        }
-    }
-
-    if (!loader || result != Loader::ResultStatus::Success) {
-        GameInfoData* gid = new GameInfoData();
-        memset(&gid->smdh, 0, sizeof(Loader::SMDH));
+    GameInfoData* gid = new GameInfoData();
+    std::memset(&gid->smdh, 0, sizeof(Loader::SMDH));
+    const u64 program_id = Os::GameTitleIdOf(path);
+    if (program_id == 0) {
         return gid;
     }
-
-    std::vector<u8> smdh = [program_id, &loader, &is_encrypted]() -> std::vector<u8> {
-        std::vector<u8> original_smdh;
-        auto result = loader->ReadIcon(original_smdh);
-        if (result != Loader::ResultStatus::Success) {
-            is_encrypted = result == Loader::ResultStatus::ErrorEncrypted;
-            return {};
-        }
-
-        if (program_id < 0x00040000'00000000 || program_id > 0x00040000'FFFFFFFF)
-            return original_smdh;
-
-        u64 update_tid = (program_id & 0xFFFFFFFFULL) | UPDATE_TID_HIGH;
-        std::string update_path =
-            Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, update_tid);
-
-        if (!FileUtil::Exists(update_path))
-            return original_smdh;
-
-        std::unique_ptr<Loader::AppLoader> update_loader = Loader::GetLoader(update_path);
-
-        if (!update_loader)
-            return original_smdh;
-
-        std::vector<u8> update_smdh;
-        result = update_loader->ReadIcon(update_smdh);
-        if (result != Loader::ResultStatus::Success) {
-            is_encrypted = result == Loader::ResultStatus::ErrorEncrypted;
-            return original_smdh;
-        }
-        return update_smdh;
-    }();
-
-    GameInfoData* gid = new GameInfoData();
-    if (smdh.empty()) {
-        std::memset(&gid->smdh, 0, sizeof(Loader::SMDH));
-    } else {
-        std::memcpy(&gid->smdh, smdh.data(), smdh.size());
+    const std::vector<u8> smdh = Os::GameIconOf(path);
+    if (smdh.size() >= sizeof(Loader::SMDH)) {
+        std::memcpy(&gid->smdh, smdh.data(), sizeof(Loader::SMDH));
     }
     gid->loaded = true;
-    gid->is_encrypted = is_encrypted;
     gid->title_id = program_id;
-    gid->file_type = Loader::GetFileTypeString(loader->GetFileType(), loader->IsFileCompressed());
-    gid->is_insertable = loader->GetFileType() == Loader::FileType::CCI;
-
+    gid->file_type = "CCI";
     return gid;
 }
 
@@ -124,46 +71,6 @@ JNIEXPORT void JNICALL Java_org_citra_citra_1emu_model_GameInfo_finalize(JNIEnv*
     delete GetPointer(env, obj);
 }
 
-static int getNumExtMessages(std::string cecId)
-{
-	const std::string ext_inbox_path{fmt::format("{}/zippass/inboxes/{}/", 
-				FileUtil::GetUserPath(FileUtil::UserPath::UserDir),
-				cecId)};
-	
-	FileUtil::FSTEntry data_dir;
-	std::vector<FileUtil::FSTEntry> files;
-	FileUtil::ScanDirectoryTree(ext_inbox_path, data_dir, 2048);
-	FileUtil::GetAllFilesFromNestedEntries(data_dir, files);
-	
-	return files.size();
-}
-
-static int getNumMessages(std::string cecId)
-{
-    std::string inboxPath = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir)
-                            + "/data/00000000000000000000000000000000/sysdata/00010026/00000000/CEC/"
-                            + cecId + "/InBox___";
-
-    if (!FileUtil::IsDirectory(inboxPath))
-    {
-        return 0;
-    }
-
-    std::string boxInfoPath = inboxPath + "/BoxInfo_____";
-
-    if (!FileUtil::Exists(boxInfoPath))
-    {
-        return 0;
-    }
-
-    struct Service::CECD::Module::CecBoxInfoHeader boxInfo;
-    FileUtil::IOFile bfile(boxInfoPath, "rb");
-    bfile.ReadBytes(&boxInfo, sizeof(Service::CECD::Module::CecBoxInfoHeader));
-    bfile.Close();
-
-    return boxInfo.message_num;
-}
-
 jstring Java_org_citra_citra_1emu_model_GameInfo_getTitle(JNIEnv* env, jobject obj) {
     Loader::SMDH* smdh = &GetPointer(env, obj)->smdh;
     if (!smdh->IsValid()) {
@@ -176,21 +83,7 @@ jstring Java_org_citra_citra_1emu_model_GameInfo_getTitle(JNIEnv* env, jobject o
     std::u16string title{reinterpret_cast<char16_t*>(
         smdh->titles[static_cast<std::size_t>(language)].long_title.data())};
 
-    std::string streetpassPrefix = "";
-    std::string cecId = FileUtil::getCecId(fmt::format("{:016X}", GetPointer(env, obj)->title_id));
-
-    if(cecId.length() == 8){
-		int n = getNumMessages(cecId);
-		int ext = getNumExtMessages(cecId);
-		
-		if(n > 0)
-			streetpassPrefix = "[ " + std::to_string(n) + " ]  ";
-		
-		if(ext > 0)
-			streetpassPrefix = "[ " + std::to_string(n) + " + " + std::to_string(ext) + " ]  ";
-    }
-
-    return ToJString(env, (streetpassPrefix + Common::UTF16ToUTF8(title)).data());
+    return ToJString(env, Common::UTF16ToUTF8(title).data());
 }
 
 jstring Java_org_citra_citra_1emu_model_GameInfo_getCompany(JNIEnv* env, jobject obj) {

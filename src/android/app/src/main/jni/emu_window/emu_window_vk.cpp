@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <android/native_window_jni.h>
 #include "common/logging/log.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "jni/emu_window/emu_window_vk.h"
 
 class GraphicsContext_Android final : public Frontend::GraphicsContext {

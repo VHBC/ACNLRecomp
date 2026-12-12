@@ -128,6 +128,38 @@ object NativeLibrary {
 
     external fun reloadSettings()
 
+    // ACNL recomp (jni/acnl_native.cpp): what the launcher and game menu set, as on PC
+    external fun acnlSetSaveRedirect(saveDir: String, metadata: String, extdataDir: String)
+    external fun acnlSetMods(folders: Array<String>)
+    external fun acnlSetRefreshRate(hz: Double)
+    external fun acnlSetInterpolate(smooth: Boolean)
+    external fun acnlSetAntiAliasing(on: Boolean)
+    external fun acnlSetSoundVolume(kind: Int, percent: Int)
+    external fun acnlSetMasterVolume(volume: Float)
+    external fun acnlSetTextSpeed(percent: Int)
+    external fun acnlModDebugFlag(): Long
+    external fun acnlSetModDebug(on: Boolean)
+    external fun acnlChatSetup(enabled: Boolean, token: String)
+    external fun acnlChatAnswered(text: String, sent: Boolean)
+    // (jni/native.cpp, 2026-12-03) Play starts the emulation thread (UI thread) / the start's first step waits for an
+    // earlier game still closing (emulation thread)
+    external fun acnlStartRequested()
+    external fun acnlWaitStopped()
+    // the emulation thread ended / still exists (a game screen recreated during the start must not start another)
+    external fun acnlThreadEnded()
+    external fun acnlThreadAlive(): Boolean
+
+    /** The villager chat wants the player's line (from jni/acnl_native.cpp, on the emulation thread). @Keep: only
+     *  native code calls it, so the release build's shrinker would remove it */
+    @Keep
+    @JvmStatic
+    fun acnlChatAsk(villager: String) = org.citra.citra_emu.acnl.AcnlChat.ask(villager)
+
+    /** The villager chat's helper in Termux doesn't answer: start it (on the chat's own thread) */
+    @Keep
+    @JvmStatic
+    fun acnlChatStartHelper() = org.citra.citra_emu.acnl.AcnlChat.startHelper()
+
     external fun getTitleId(filename: String): Long
 
     external fun getIsSystemTitle(path: String): Boolean

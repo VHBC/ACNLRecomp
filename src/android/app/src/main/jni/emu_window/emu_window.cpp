@@ -9,13 +9,13 @@
 #include <android/native_window_jni.h>
 #include "common/android_utils.h"
 #include "common/logging/log.h"
-#include "common/settings.h"
-#include "input_common/main.h"
+#include "acnl_settings/settings.h"
+#include "acnl_input/main.h"
 #include "jni/emu_window/emu_window.h"
 #include "jni/id_cache.h"
 #include "jni/input_manager.h"
 #include "network/network.h"
-#include "video_core/renderer_base.h"
+#include "acnl_video/renderer_base.h"
 
 bool EmuWindow_Android::OnSurfaceChanged(ANativeWindow* surface) {
     int temp_width = (surface == nullptr) ? 0 : ANativeWindow_getWidth(surface);

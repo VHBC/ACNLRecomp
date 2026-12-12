@@ -6,7 +6,7 @@
 
 #include <memory>
 #include <string>
-#include "core/frontend/input.h"
+#include "core/arm/recomp/os/os_host_input.h"
 #include "jni/ndk_motion.h"
 
 namespace InputManager {
@@ -50,7 +50,7 @@ class AnalogList;
  * A button device factory representing a gamepad. It receives input events and forward them
  * to all button devices it created.
  */
-class ButtonFactory final : public Input::Factory<Input::ButtonDevice> {
+class ButtonFactory final : public HostInput::Factory<HostInput::ButtonDevice> {
 public:
     ButtonFactory();
 
@@ -59,7 +59,7 @@ public:
      * @param params contains parameters for creating the device:
      *     - "code": the code of the key to bind with the button
      */
-    std::unique_ptr<Input::ButtonDevice> Create(const Common::ParamPackage& params) override;
+    std::unique_ptr<HostInput::ButtonDevice> Create(const Common::ParamPackage& params) override;
 
     /**
      * Sets the status of all buttons bound with the key to pressed
@@ -94,7 +94,7 @@ private:
  * An analog device factory representing a gamepad(virtual or physical). It receives input events
  * and forward them to all analog devices it created.
  */
-class AnalogFactory final : public Input::Factory<Input::AnalogDevice> {
+class AnalogFactory final : public HostInput::Factory<HostInput::AnalogDevice> {
 public:
     AnalogFactory();
 
@@ -103,7 +103,7 @@ public:
      * @param params contains parameters for creating the device:
      *     - "code": the code of the key to bind with the button
      */
-    std::unique_ptr<Input::AnalogDevice> Create(const Common::ParamPackage& params) override;
+    std::unique_ptr<HostInput::AnalogDevice> Create(const Common::ParamPackage& params) override;
 
     /**
      * Sets the status of all buttons bound with the key to pressed

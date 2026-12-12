@@ -18,7 +18,7 @@ namespace {
 using Common::Vec3;
 }
 
-class NDKMotion final : public Input::MotionDevice {
+class NDKMotion final : public HostInput::MotionDevice {
     std::chrono::microseconds update_period;
     NDKMotionFactory* owner_factory;
 
@@ -200,7 +200,7 @@ public:
     }
 };
 
-std::unique_ptr<Input::MotionDevice> NDKMotionFactory::Create(const Common::ParamPackage& params) {
+std::unique_ptr<HostInput::MotionDevice> NDKMotionFactory::Create(const Common::ParamPackage& params) {
     std::chrono::milliseconds update_period{params.Get("update_period", 4)};
     std::unique_ptr<NDKMotion> ndk_motion = std::make_unique<NDKMotion>(update_period, this);
     {

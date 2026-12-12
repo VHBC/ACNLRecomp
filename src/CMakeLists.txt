@@ -114,12 +114,10 @@ else()
         # Build fortification options
         -fstack-protector-strong
     )
-    if (NOT ENABLE_LIBRETRO)
-        add_compile_options(
-            -Wp,-D_GLIBCXX_ASSERTIONS
-            -fstack-clash-protection
-        )
-    endif()
+    add_compile_options(
+        -Wp,-D_GLIBCXX_ASSERTIONS
+        -fstack-clash-protection
+    )
 
     # If we define _FORTIFY_SOURCE when it is already defined, compilation will fail
     string(FIND "-D_FORTIFY_SOURCE" "${CMAKE_CXX_FLAGS} " FORTIFY_SOURCE_DEFINED)
@@ -171,9 +169,6 @@ else()
     endif()
 endif()
 
-if(ENABLE_SOFTWARE_RENDERER)
-    add_compile_definitions(ENABLE_SOFTWARE_RENDERER)
-endif()
 if(ENABLE_OPENGL)
     add_compile_definitions(ENABLE_OPENGL)
 endif()
@@ -183,46 +178,35 @@ endif()
 if(ENABLE_DEVELOPER_OPTIONS)
     add_compile_definitions(ENABLE_DEVELOPER_OPTIONS)
 endif()
+# (the key blob is not part of the public source: a developer's copy may keep its own os_default_keys.h; without it
+# the amiibo reader takes the keys from the player's sysdata/keys.txt or aes_keys.txt only)
+if(ENABLE_BUILTIN_KEYBLOB AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/arm/recomp/os/os_default_keys.h")
+    message(STATUS "ENABLE_BUILTIN_KEYBLOB: no os_default_keys.h, so no built-in keys")
+    set(ENABLE_BUILTIN_KEYBLOB OFF)
+endif()
 if(ENABLE_BUILTIN_KEYBLOB)
     add_compile_definitions(ENABLE_BUILTIN_KEYBLOB)
 endif()
-if(ENABLE_FFMPEG)
-    add_compile_definitions(ENABLE_FFMPEG)
-endif()
 
+add_subdirectory(acnl_settings)
 add_subdirectory(common)
 add_subdirectory(core)
-add_subdirectory(video_core)
-add_subdirectory(audio_core)
-add_subdirectory(network)
-add_subdirectory(input_common)
+add_subdirectory(acnl_video)
+add_subdirectory(acnl_audio)
+if (ANDROID)
+    add_subdirectory(network) # (the phone app's multiplayer screens: goes with its own shell)
+endif()
+add_subdirectory(acnl_input)
 
-if (ENABLE_TESTS)
-    add_subdirectory(tests)
+if (ENABLE_QT)
+    add_subdirectory(acnl_window)
 endif()
 
 if (ENABLE_QT)
-    add_subdirectory(citra_qt)
+    add_subdirectory(acnl_app)
 endif()
 
-if (ENABLE_QT) # Or any other hypothetical future frontends
-    add_subdirectory(citra_cli)
-    add_subdirectory(citra_meta)
-endif()
-
-if (ENABLE_LIBRETRO)
-    add_subdirectory(citra_libretro)
-endif()
-
-if (ENABLE_ROOM)
-    add_subdirectory(citra_room)
-endif()
-
-if (ENABLE_ROOM_STANDALONE)
-    add_subdirectory(citra_room_standalone)
-endif()
-
-if (ANDROID AND NOT ENABLE_LIBRETRO)
+if (ANDROID)
     add_subdirectory(android/app/src/main/jni)
     target_include_directories(citra-android PRIVATE android/app/src/main)
 endif()

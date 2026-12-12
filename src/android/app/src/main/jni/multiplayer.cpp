@@ -10,7 +10,7 @@
 #include <thread>
 #include "common/logging/log.h"
 #include "core/core.h"
-#include "core/hle/service/cfg/cfg.h"
+#include "core/arm/recomp/os/os_console.h"
 #include "id_cache.h"
 #include "jni/android_common/android_common.h"
 #include "multiplayer.h"
@@ -179,7 +179,7 @@ NetPlayStatus AndroidMultiplayer::NetPlayCreateRoom(const std::string& ipaddress
     // Failsafe timer to avoid joining before creation
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    member->Join(username, Service::CFG::GetConsoleIdHash(system), ipaddress.c_str(), port, 0,
+    member->Join(username, Os::Console::ConsoleIdHash(), ipaddress.c_str(), port, 0,
                  Network::NoPreferredMac, password);
 
     // Failsafe timer to avoid joining before creation
@@ -208,7 +208,7 @@ NetPlayStatus AndroidMultiplayer::NetPlayJoinRoom(const std::string& ipaddress, 
         return NetPlayStatus::ALREADY_IN_ROOM;
     }
 
-    member->Join(username, Service::CFG::GetConsoleIdHash(system), ipaddress.c_str(), port, 0,
+    member->Join(username, Os::Console::ConsoleIdHash(), ipaddress.c_str(), port, 0,
                  Network::NoPreferredMac, password);
 
     // Wait a bit for the connection and join process to complete
@@ -391,6 +391,6 @@ std::vector<std::string> AndroidMultiplayer::NetPlayGetBanList() {
 
 void AndroidMultiplayer::UpdateCredentials() {
     if (auto session = announce_multiplayer_session.lock()) {
-        session->UpdateCredentials(Service::CFG::GetUsername(Core::System::GetInstance()));
+        session->UpdateCredentials(Os::Console::Username());
     }
 }

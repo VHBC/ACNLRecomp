@@ -8,7 +8,7 @@
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "common/play_time_manager.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "common/thread.h"
 
 namespace PlayTime {

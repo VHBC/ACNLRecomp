@@ -12,17 +12,17 @@
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include "common/file_util.h"
-#include "common/settings.h"
-#include "core/core_timing.h"
+#include "acnl_settings/settings.h"
+#include "core/arm/recomp/os/os_clock.h"
 #include "core/perf_stats.h"
-#include "video_core/gpu.h"
+#include "acnl_video/gpu.h"
 
 using namespace std::chrono_literals;
 using DoubleSecs = std::chrono::duration<double, std::chrono::seconds::period>;
 using std::chrono::duration_cast;
 using std::chrono::microseconds;
 
-constexpr double FRAME_LENGTH = 1.0 / SCREEN_REFRESH_RATE;
+constexpr double FRAME_LENGTH = 1.0 / Os::SCREEN_HZ;
 // Purposefully ignore the first five frames, as there's a significant amount of overhead in
 // booting that we shouldn't account for
 constexpr std::size_t IgnoreFrames = 5;

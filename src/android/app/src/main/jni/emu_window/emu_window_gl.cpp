@@ -10,13 +10,14 @@
 #include <android/native_window_jni.h>
 #include <glad/glad.h>
 
+#include "common/assert.h"
 #include "common/logging/log.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "core/core.h"
-#include "input_common/main.h"
+#include "acnl_input/main.h"
 #include "jni/emu_window/emu_window_gl.h"
-#include "video_core/gpu.h"
-#include "video_core/renderer_base.h"
+#include "acnl_video/gpu.h"
+#include "acnl_video/renderer_base.h"
 
 static constexpr std::array<EGLint, 15> egl_attribs{EGL_SURFACE_TYPE,
                                                     EGL_WINDOW_BIT,

@@ -410,6 +410,11 @@ class EmulationFragment :
                     true
                 }
 
+                R.id.menu_acnl_settings -> {
+                    org.citra.citra_emu.acnl.AcnlSettingsDialog().show(childFragmentManager, "acnl_settings")
+                    true
+                }
+
                 R.id.menu_settings -> {
                     SettingsActivity.launch(
                         requireContext(),
@@ -1801,7 +1806,9 @@ class EmulationFragment :
         @Synchronized
         fun run(isActivityRecreated: Boolean) {
             if (isActivityRecreated) {
-                if (NativeLibrary.isRunning()) {
+                // ACNL recomp (2026-12-03): also while the game is still starting (a rotation during the start): the
+                // thread from the first screen goes on, and this one must not start a second game
+                if (NativeLibrary.isRunning() || NativeLibrary.acnlThreadAlive()) {
                     state = State.PAUSED
                 }
             } else {
@@ -1833,6 +1840,10 @@ class EmulationFragment :
                 when (state) {
                     State.RUNNING -> {
                         NativeLibrary.surfaceDestroyed()
+                        // ACNL recomp (2026-12-03, A12-5): the native side is paused too. onPause pauses only a game
+                        // that is already running, so Home during the start left the game running unseen once
+                        // loaded; the pause now waits for it, and coming back resumes it (runWithValidSurface)
+                        NativeLibrary.pauseEmulation()
                         state = State.PAUSED
                     }
 
@@ -1852,9 +1863,20 @@ class EmulationFragment :
             NativeLibrary.surfaceChanged(surface!!)
             when (state) {
                 State.STOPPED -> {
+                    // ACNL recomp (2026-12-03): a Close or a pause from an earlier start no longer counts (A12-4/5)
+                    NativeLibrary.acnlStartRequested()
                     Thread({
                         Log.debug("[EmulationFragment] Starting emulation thread.")
-                        NativeLibrary.run(gamePath)
+                        // ACNL recomp: what the launcher's Play sets up (the town, frame rate, sound, ...)
+                        try {
+                            if (org.citra.citra_emu.acnl.AcnlBoot.prepare()) {
+                                NativeLibrary.run(gamePath)
+                            } else {
+                                org.citra.citra_emu.acnl.AcnlBoot.refuse()
+                            }
+                        } finally {
+                            NativeLibrary.acnlThreadEnded()
+                        }
                     }, "NativeEmulation").start()
                 }
 

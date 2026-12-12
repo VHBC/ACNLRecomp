@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ACNL recomp: the launcher's cream, behind the leaf icon -->
+    <color name="acnl_icon_background">#FBF4DC</color>
+</resources>

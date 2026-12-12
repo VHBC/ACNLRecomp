@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 #include "common/common_types.h"
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "common/web_util.h"
 
 namespace AnnounceMultiplayerRoom {

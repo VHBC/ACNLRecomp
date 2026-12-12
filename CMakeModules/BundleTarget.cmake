@@ -281,7 +281,7 @@ else()
                 add_custom_command(
                         TARGET bundle
                         # The target here is arbitrary
-                        COMMAND cp -r "$<TARGET_FILE_DIR:citra_meta>/*" "${CMAKE_BINARY_DIR}/bundle/"
+                        COMMAND cp -r "$<TARGET_FILE_DIR:acnl_app>/*" "${CMAKE_BINARY_DIR}/bundle/"
                         POST_BUILD)
             else()
                 add_custom_command(

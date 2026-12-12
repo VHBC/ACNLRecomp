@@ -107,7 +107,8 @@ class EmulationActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
 
-        RefreshRateUtil.enforceRefreshRate(this, sixtyHz = true)
+        // ACNL recomp: the display mode for the launcher's frame rate (it was always 60 Hz here)
+        org.citra.citra_emu.acnl.AcnlOptions.applyDisplayMode(this)
 
         ThemeUtil.setTheme(this)
 

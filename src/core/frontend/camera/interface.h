@@ -6,7 +6,7 @@
 
 #include <vector>
 #include "common/common_types.h"
-#include "core/hle/service/cam/cam_params.h"
+#include "core/types3ds/cam.h"
 
 namespace Service::CAM {
 struct Resolution;

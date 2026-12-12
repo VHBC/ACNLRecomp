@@ -297,7 +297,7 @@ class HomeSettingsFragment : Fragment() {
             requireContext(),
             PermissionsHandler.citraDirectory
         )?.findFile("log")
-        val currentLog = logDirectory?.findFile("azahar_log.txt")
+        val currentLog = logDirectory?.findFile("acnl_log.txt")
         val oldLog = logDirectory?.findFile("azahar_log.old.txt")
 
         val intent = Intent().apply {

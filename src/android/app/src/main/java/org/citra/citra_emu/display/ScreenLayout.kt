@@ -5,7 +5,7 @@
 package org.citra.citra_emu.display
 
 enum class ScreenLayout(val int: Int) {
-    // These must match what is defined in src/common/settings.h
+    // These must match what is defined in src/acnl_settings/settings.h
     ORIGINAL(0),
     SINGLE_SCREEN(1),
     LARGE_SCREEN(2),
@@ -34,7 +34,7 @@ enum class SmallScreenPosition(val int: Int) {
 }
 
 enum class PortraitScreenLayout(val int: Int) {
-    // These must match what is defined in src/common/settings.h
+    // These must match what is defined in src/acnl_settings/settings.h
     TOP_FULL_WIDTH(0),
     CUSTOM_PORTRAIT_LAYOUT(1),
     ORIGINAL(2);
@@ -46,7 +46,7 @@ enum class PortraitScreenLayout(val int: Int) {
 }
 
 enum class SecondaryDisplayLayout(val int: Int) {
-    // These must match what is defined in src/common/settings.h
+    // These must match what is defined in src/acnl_settings/settings.h
     // NONE is no longer selectable in the interface, having been replaced with
     // the boolean ENABLE_SECONDARY_DISPLAY setting, but is left here for backwards compatibility
     NONE(0),
@@ -65,7 +65,7 @@ enum class SecondaryDisplayLayout(val int: Int) {
 }
 
 enum class StereoWhichDisplay(val int: Int) {
-    // These must match what is defined in src/common/settings.h
+    // These must match what is defined in src/acnl_settings/settings.h
 
     NONE(0), // equivalent to StereoRenderOption = Off
     BOTH(1),
@@ -78,7 +78,7 @@ enum class StereoWhichDisplay(val int: Int) {
 }
 
 enum class StereoMode(val int: Int) {
-    // These must match what is defined in src/common/settings.h
+    // These must match what is defined in src/acnl_settings/settings.h
 
     OFF(0),
     SIDE_BY_SIDE(1),

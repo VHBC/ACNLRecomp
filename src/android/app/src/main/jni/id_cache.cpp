@@ -3,14 +3,12 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include "common/android_utils.h"
+#include "common/assert.h"
 #include "common/common_paths.h"
 #include "common/logging/backend.h"
 #include "common/logging/filter.h"
 #include "common/logging/log.h"
-#include "common/settings.h"
-#include "core/hle/service/am/am.h"
-#include "jni/applets/mii_selector.h"
-#include "jni/applets/swkbd.h"
+#include "acnl_settings/settings.h"
 #include "jni/camera/still_image_camera.h"
 #include "jni/id_cache.h"
 #include "multiplayer.h"
@@ -44,7 +42,7 @@ static jfieldID s_game_info_pointer;
 static jclass s_disk_cache_progress_class;
 static jmethodID s_disk_cache_load_progress;
 static jmethodID s_compress_progress_method;
-static std::unordered_map<VideoCore::LoadCallbackStage, jobject> s_java_load_callback_stages;
+static std::unordered_map<AcnlVideo::LoadCallbackStage, jobject> s_java_load_callback_stages;
 
 static jclass s_cia_install_helper_class;
 static jmethodID s_cia_install_helper_set_progress;
@@ -143,7 +141,7 @@ jmethodID GetCompressProgressMethod() {
     return s_compress_progress_method;
 }
 
-jobject GetJavaLoadCallbackStage(VideoCore::LoadCallbackStage stage) {
+jobject GetJavaLoadCallbackStage(AcnlVideo::LoadCallbackStage stage) {
     const auto it = s_java_load_callback_stages.find(stage);
     ASSERT_MSG(it != s_java_load_callback_stages.end(), "Invalid LoadCallbackStage: {}", stage);
 
@@ -232,13 +230,13 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
                                   "Lorg/citra/citra_emu/utils/"
                                   "DiskShaderCacheProgress$LoadCallbackStage;")));
     };
-    s_java_load_callback_stages.emplace(VideoCore::LoadCallbackStage::Prepare,
+    s_java_load_callback_stages.emplace(AcnlVideo::LoadCallbackStage::Prepare,
                                         to_java_load_callback_stage("Prepare"));
-    s_java_load_callback_stages.emplace(VideoCore::LoadCallbackStage::Decompile,
+    s_java_load_callback_stages.emplace(AcnlVideo::LoadCallbackStage::Decompile,
                                         to_java_load_callback_stage("Decompile"));
-    s_java_load_callback_stages.emplace(VideoCore::LoadCallbackStage::Build,
+    s_java_load_callback_stages.emplace(AcnlVideo::LoadCallbackStage::Build,
                                         to_java_load_callback_stage("Build"));
-    s_java_load_callback_stages.emplace(VideoCore::LoadCallbackStage::Complete,
+    s_java_load_callback_stages.emplace(AcnlVideo::LoadCallbackStage::Complete,
                                         to_java_load_callback_stage("Complete"));
     env->DeleteLocalRef(load_callback_stage_class);
 
@@ -271,8 +269,6 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved) {
                                       to_java_cia_install_status("ErrorEncrypted"));
     env->DeleteLocalRef(cia_install_status_class);
 
-    MiiSelector::InitJNI(env);
-    SoftwareKeyboard::InitJNI(env);
     Camera::StillImage::InitJNI(env);
     AndroidUtils::InitJNI(env, s_native_library_class);
 
@@ -301,8 +297,6 @@ void JNI_OnUnload(JavaVM* vm, void* reserved) {
     }
 
     AndroidMultiplayer::NetworkShutdown();
-    MiiSelector::CleanupJNI(env);
-    SoftwareKeyboard::CleanupJNI(env);
     Camera::StillImage::CleanupJNI(env);
     AndroidUtils::CleanupJNI();
 }

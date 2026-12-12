@@ -6,7 +6,7 @@
 
 #include <mutex>
 
-#include "core/frontend/input.h"
+#include "core/arm/recomp/os/os_host_input.h"
 
 namespace InputManager {
 
@@ -14,12 +14,12 @@ inline std::atomic<int> screen_rotation;
 
 class NDKMotion;
 
-class NDKMotionFactory final : public Input::Factory<Input::MotionDevice> {
+class NDKMotionFactory final : public HostInput::Factory<HostInput::MotionDevice> {
 public:
     /**
      * Creates a motion device that obtains data from device sensors
      */
-    std::unique_ptr<Input::MotionDevice> Create(const Common::ParamPackage& params) override;
+    std::unique_ptr<HostInput::MotionDevice> Create(const Common::ParamPackage& params) override;
 
     void EnableSensors();
     void DisableSensors();

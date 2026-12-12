@@ -12,8 +12,8 @@
 #include "common/logging/log.h"
 #include "common/math_util.h"
 #include "common/param_package.h"
-#include "input_common/main.h"
-#include "input_common/sdl/sdl.h"
+#include "acnl_input/main.h"
+#include "acnl_input/sdl/sdl.h"
 #include "jni/input_manager.h"
 #include "jni/ndk_motion.h"
 
@@ -24,7 +24,7 @@ static std::shared_ptr<AnalogFactory> analog;
 static std::shared_ptr<NDKMotionFactory> motion;
 
 // Button Handler
-class KeyButton final : public Input::ButtonDevice {
+class KeyButton final : public HostInput::ButtonDevice {
 public:
     explicit KeyButton(std::shared_ptr<ButtonList> button_list_) : button_list(button_list_) {}
 
@@ -89,7 +89,7 @@ KeyButton::~KeyButton() {
 }
 
 // Analog Button
-class AnalogButton final : public Input::ButtonDevice {
+class AnalogButton final : public HostInput::ButtonDevice {
 public:
     explicit AnalogButton(std::shared_ptr<AnalogButtonList> button_list_, float threshold_,
                           bool trigger_if_greater_)
@@ -154,7 +154,7 @@ AnalogButton::~AnalogButton() {
 }
 
 // Joystick Handler
-class Joystick final : public Input::AnalogDevice {
+class Joystick final : public HostInput::AnalogDevice {
 public:
     explicit Joystick(std::shared_ptr<AnalogList> analog_list_) : analog_list(analog_list_) {}
 
@@ -218,7 +218,7 @@ ButtonFactory::ButtonFactory()
     : button_list{std::make_shared<ButtonList>()},
       analog_button_list{std::make_shared<AnalogButtonList>()} {}
 
-std::unique_ptr<Input::ButtonDevice> ButtonFactory::Create(const Common::ParamPackage& params) {
+std::unique_ptr<HostInput::ButtonDevice> ButtonFactory::Create(const Common::ParamPackage& params) {
     if (params.Has("axis")) {
         const int axis_id = params.Get("axis", 0);
         const float threshold = params.Get("threshold", 0.5f);
@@ -256,7 +256,7 @@ bool ButtonFactory::AnalogButtonEvent(int axis_id, float axis_val) {
     return analog_button_list->ChangeAxisValue(axis_id, axis_val);
 }
 
-std::unique_ptr<Input::AnalogDevice> AnalogFactory::Create(const Common::ParamPackage& params) {
+std::unique_ptr<HostInput::AnalogDevice> AnalogFactory::Create(const Common::ParamPackage& params) {
     int analog_id = params.Get("code", 0);
     std::unique_ptr<Joystick> analog = std::make_unique<Joystick>(analog_list);
     analog_list->AddButton(analog_id, analog.get());
@@ -315,15 +315,15 @@ void Init() {
     button = std::make_shared<ButtonFactory>();
     analog = std::make_shared<AnalogFactory>();
     motion = std::make_shared<NDKMotionFactory>();
-    Input::RegisterFactory<Input::ButtonDevice>("gamepad", button);
-    Input::RegisterFactory<Input::AnalogDevice>("gamepad", analog);
-    Input::RegisterFactory<Input::MotionDevice>("motion_emu", motion);
+    HostInput::RegisterFactory<HostInput::ButtonDevice>("gamepad", button);
+    HostInput::RegisterFactory<HostInput::AnalogDevice>("gamepad", analog);
+    HostInput::RegisterFactory<HostInput::MotionDevice>("motion_emu", motion);
 }
 
 void Shutdown() {
-    Input::UnregisterFactory<Input::ButtonDevice>("gamepad");
-    Input::UnregisterFactory<Input::AnalogDevice>("gamepad");
-    Input::UnregisterFactory<Input::MotionDevice>("motion_emu");
+    HostInput::UnregisterFactory<HostInput::ButtonDevice>("gamepad");
+    HostInput::UnregisterFactory<HostInput::AnalogDevice>("gamepad");
+    HostInput::UnregisterFactory<HostInput::MotionDevice>("motion_emu");
     button.reset();
     analog.reset();
     motion.reset();

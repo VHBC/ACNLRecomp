@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- ACNL recomp: the title screen's leaf (drawable-nodpi/acnl_leaf_fg.png, made by tools/make_android_icon.py from the ROM's art) -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_citra" />
-    <monochrome android:drawable="@drawable/ic_citra_monochrome" />
+    <background android:drawable="@color/acnl_icon_background" />
+    <foreground android:drawable="@drawable/acnl_leaf_fg" />
+    <monochrome android:drawable="@drawable/acnl_leaf_fg" />
 </adaptive-icon>

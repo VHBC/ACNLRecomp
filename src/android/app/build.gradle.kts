@@ -20,7 +20,10 @@ plugins {
  * next 680 years.
  */
 val autoVersion = (((System.currentTimeMillis() / 1000) - 1451606400) / 10).toInt()
-val abiFilter = listOf("arm64-v8a", "x86_64")
+// ACNL recomp: phones only (the recompiled game, ~330 MB of generated C, is compiled once per ABI)
+val abiFilter = listOf("arm64-v8a")
+// gen_all.py's output (build-android.bat sets it); unset = the stub, and the JIT runs everything
+val acnlRecompGenDir: String? = System.getenv("ACNL_RECOMP_GEN_DIR")
 
 val downloadedJniLibsPath = "${layout.buildDirectory.get().asFile.path}/downloadedJniLibs"
 
@@ -63,7 +66,8 @@ android {
         // The application ID refers to Lime3DS to allow for
         // the Play Store listing, which was originally set up for Lime3DS, to still be used.
         // applicationId = "org.azahar_emu.azahar"
-        applicationId = "io.github.lime3ds.android"
+        // ACNL recomp: its own id, so it installs next to an Azahar app (which uses io.github.lime3ds.android)
+        applicationId = "local.acnl.recomp"
 
         minSdk = 28
         targetSdk = 35
@@ -83,8 +87,12 @@ android {
                     "-DANDROID_ARM_NEON=true", // cryptopp requires Neon to work
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", // Support Android 15 16KiB page
                     // sizes
-                    "-DENABLE_GDBSTUB=OFF" // Disable GDB stub
+                    "-DENABLE_GDBSTUB=OFF", // Disable GDB stub
+                    "-DENABLE_TESTS=OFF" // ACNL recomp: the tests test the emulator's system, which is gone
                 )
+                if (acnlRecompGenDir != null) {
+                    arguments("-DACNL_RECOMP_GEN_DIR=$acnlRecompGenDir")
+                }
             }
         }
 
@@ -189,6 +197,8 @@ android {
         cmake {
             version = "3.25.0+"
             path = file("../../../CMakeLists.txt")
+            // a short build folder: object paths under app/.cxx get past Windows' 260-character limit
+            System.getenv("ACNL_CXX_DIR")?.let { buildStagingDirectory = file(it) }
         }
     }
 

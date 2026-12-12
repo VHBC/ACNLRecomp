@@ -6,8 +6,8 @@
 
     <fragment
         android:id="@+id/gamesFragment"
-        android:name="org.citra.citra_emu.fragments.GamesFragment"
-        android:label="PlatformGamesFragment" />
+        android:name="org.citra.citra_emu.acnl.AcnlLauncherFragment"
+        android:label="AcnlLauncherFragment" />
 
     <fragment
         android:id="@+id/homeSettingsFragment"

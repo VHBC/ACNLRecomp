@@ -104,8 +104,10 @@ class SettingsActivityPresenter(private val activityView: SettingsActivityView) 
             NativeLibrary.updateFramebuffer(NativeLibrary.isPortraitMode())
             updateAndroidImageVisibility()
             TurboHelper.reloadTurbo(false) // TODO: Can this go somewhere else? -OS
+        } else {
+            // (ACNL recomp, 2026-12-03, A12-9: once, not a second time after the reload above)
+            NativeLibrary.reloadSettings()
         }
-        NativeLibrary.reloadSettings()
     }
 
     fun onSettingChanged() {

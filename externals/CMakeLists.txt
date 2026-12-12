@@ -50,18 +50,6 @@ else()
 endif()
 
 # Catch2
-if (ENABLE_TESTS)
-    add_library(catch2 INTERFACE)
-    if(USE_SYSTEM_CATCH2)
-        find_package(Catch2 3.0.0 REQUIRED)
-    else()
-        set(CATCH_INSTALL_DOCS OFF CACHE BOOL "")
-        set(CATCH_INSTALL_EXTRAS OFF CACHE BOOL "")
-        add_subdirectory(catch2 EXCLUDE_FROM_ALL)
-    endif()
-    target_link_libraries(catch2 INTERFACE Catch2::Catch2WithMain)
-    include(Catch)
-endif()
 
 # Crypto++
 if(USE_SYSTEM_CRYPTOPP)
@@ -90,7 +78,6 @@ else()
     add_subdirectory(fmt EXCLUDE_FROM_ALL)
 endif()
 
-
 # Xbyak
 if ("x86_64" IN_LIST ARCHITECTURE)
     if(USE_SYSTEM_XBYAK)
@@ -113,23 +100,10 @@ if ("arm64" IN_LIST ARCHITECTURE)
     endif()
 endif()
 
-# Dynarmic
-if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
-    if(USE_SYSTEM_DYNARMIC)
-        find_package(dynarmic REQUIRED)
-        add_library(dynarmic INTERFACE)
-        target_link_libraries(dynarmic INTERFACE dynarmic::dynarmic)
-        # The dynarmic package's cmake files are helpfully completely silent
-        # so we have to inform the user of its status ourselves
-        if(TARGET dynarmic::dynarmic)
-            message(STATUS "Found dynarmic")
-        endif()
-    else()
-        set(DYNARMIC_TESTS OFF CACHE BOOL "")
-        set(DYNARMIC_FRONTENDS "A32" CACHE STRING "")
-        set(DYNARMIC_USE_PRECOMPILED_HEADERS ${CITRA_USE_PRECOMPILED_HEADERS} CACHE BOOL "")
-        add_subdirectory(dynarmic EXCLUDE_FROM_ALL)
-    endif()
+# robin-map, which the renderer uses (ACNL recomp: the JIT, dynarmic, is not built; this came with it and still
+# lives in its folder)
+if (NOT TARGET tsl::robin_map)
+    add_subdirectory(dynarmic/externals/robin-map EXCLUDE_FROM_ALL)
 endif()
 
 # getopt
@@ -168,10 +142,7 @@ endif()
 # Open Source Archives
 add_subdirectory(open_source_archives EXCLUDE_FROM_ALL)
 
-# faad2
-if(NOT USE_SYSTEM_FAAD)
-    add_subdirectory(faad2 EXCLUDE_FROM_ALL)
-endif()
+# (ACNL recomp: faad2, the AAC decoder, is not built any more: the game never asks the sound chip for it)
 
 # SoundTouch
 if(NOT USE_SYSTEM_SOUNDTOUCH)
@@ -182,9 +153,9 @@ if(NOT USE_SYSTEM_SOUNDTOUCH)
     target_compile_definitions(SoundTouch PUBLIC SOUNDTOUCH_INTEGER_SAMPLES)
 endif()
 
-# Teakra
+# (ACNL recomp: Teakra, the emulation of the sound chip's own program, is not built any more: the sound chip is
+#  src/acnl_audio's stand-in)
 set(BUILD_TESTING OFF CACHE BOOL "")
-add_subdirectory(teakra EXCLUDE_FROM_ALL)
 
 # SDL2
 if (ENABLE_SDL2 AND NOT USE_SYSTEM_SDL2)
@@ -192,11 +163,6 @@ if (ENABLE_SDL2 AND NOT USE_SYSTEM_SDL2)
 endif()
 
 # libusb
-if (ENABLE_LIBUSB AND NOT USE_SYSTEM_LIBUSB)
-    add_subdirectory(libusb EXCLUDE_FROM_ALL)
-    set(LIBUSB_INCLUDE_DIR "" PARENT_SCOPE)
-    set(LIBUSB_LIBRARIES usb PARENT_SCOPE)
-endif()
 
 # Zstandard
 if(USE_SYSTEM_ZSTD)
@@ -259,31 +225,8 @@ if (ENABLE_CUBEB)
 endif()
 
 # DiscordRPC
-if (USE_DISCORD_PRESENCE)
-    # rapidjson used by discord-rpc is old and doesn't correctly detect endianness for some platforms.
-    include(TestBigEndian)
-    test_big_endian(RAPIDJSON_BIG_ENDIAN)
-    if(RAPIDJSON_BIG_ENDIAN)
-        add_compile_definitions(RAPIDJSON_ENDIAN=1)
-    else()
-        add_compile_definitions(RAPIDJSON_ENDIAN=0)
-    endif()
-
-    # Apply a dummy CLANG_FORMAT_SUFFIX to disable discord-rpc's unnecessary automatic clang-format.
-    set(CLANG_FORMAT_SUFFIX "dummy")
-
-    add_subdirectory(discord-rpc EXCLUDE_FROM_ALL)
-    target_include_directories(discord-rpc INTERFACE ./discord-rpc/include)
-endif()
 
 # LibRetro
-if (ENABLE_LIBRETRO)
-  add_library(libretro INTERFACE)
-  target_include_directories(libretro INTERFACE ./libretro-common/libretro-common/include)
-  if (ANDROID)
-    add_subdirectory(libretro-common EXCLUDE_FROM_ALL)
-  endif()
-endif()
 
 # JSON
 add_library(json-headers INTERFACE)
@@ -378,27 +321,7 @@ if(ANDROID)
     target_include_directories(yuv INTERFACE ./libyuv/include)
 endif()
 
-# OpenAL Soft
-if (ENABLE_OPENAL)
-    if(USE_SYSTEM_OPENAL)
-        add_library(OpenAL INTERFACE)
-        find_package(OpenAL REQUIRED)
-        target_link_libraries(OpenAL INTERFACE OpenAL::OpenAL)
-    else()
-        if (BSD STREQUAL "OpenBSD")
-            set(ALSOFT_BACKEND_SOLARIS OFF CACHE BOOL "")
-        endif()
-        set(ALSOFT_EMBED_HRTF_DATA ON CACHE BOOL "")
-        set(ALSOFT_EXAMPLES OFF CACHE BOOL "")
-        set(ALSOFT_INSTALL OFF CACHE BOOL "")
-        set(ALSOFT_INSTALL_CONFIG OFF CACHE BOOL "")
-        set(ALSOFT_INSTALL_HRTF_DATA OFF CACHE BOOL "")
-        set(ALSOFT_INSTALL_AMBDEC_PRESETS OFF CACHE BOOL "")
-        set(ALSOFT_UTILS OFF CACHE BOOL "")
-        set(LIBTYPE "STATIC" CACHE STRING "")
-        add_subdirectory(openal-soft EXCLUDE_FROM_ALL)
-    endif()
-endif()
+# (ACNL recomp: OpenAL Soft is not built any more: the sound goes out through cubeb alone, src/acnl_audio/output.cpp)
 
 # OpenGL dependencies
 if (ENABLE_OPENGL)

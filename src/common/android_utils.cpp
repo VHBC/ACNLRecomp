@@ -154,8 +154,13 @@ std::vector<std::string> GetFilesName(const std::string& filepath) {
     vector.reserve(j_size);
     for (int i = 0; i < j_size; i++) {
         auto string = (jstring)(env->GetObjectArrayElement(j_object, i));
-        vector.emplace_back(env->GetStringUTFChars(string, nullptr));
+        const char* chars = env->GetStringUTFChars(string, nullptr); // (ACNL recomp: released, no leak)
+        vector.emplace_back(chars ? chars : "");
+        env->ReleaseStringUTFChars(string, chars);
+        env->DeleteLocalRef(string);
     }
+    env->DeleteLocalRef(j_object);
+    env->DeleteLocalRef(j_filepath);
     return vector;
 }
 
@@ -180,6 +185,7 @@ std::optional<std::string> GetUserDirectory() {
     std::string result = chars ? chars : "";
 
     env->ReleaseStringUTFChars(j_user_directory, chars);
+    env->DeleteLocalRef(j_user_directory); // (ACNL recomp: called per file check on long-lived threads)
 
     if (result.empty()) {
         return std::nullopt;
@@ -193,10 +199,23 @@ std::string GetBuildFlavor() {
         throw std::runtime_error(
             "Unable get build flavor: Function with ID 'get_build_flavor' is missing");
     }
-    auto env = GetEnvForThread();
-    const auto jflavor =
-        (jstring)(env->CallStaticObjectMethod(native_library, get_build_flavor, nullptr));
-    return env->GetStringUTFChars(jflavor, nullptr);
+    // ACNL recomp (2026-12-03): asked once (it never changes). Every file check on the phone came here, and the
+    // string's chars and local ref were never released: thousands leaked per session on the emulation and texture
+    // threads with HD textures
+    static const std::string flavor = [] {
+        auto env = GetEnvForThread();
+        const auto jflavor =
+            (jstring)(env->CallStaticObjectMethod(native_library, get_build_flavor, nullptr));
+        std::string result;
+        if (jflavor != nullptr) {
+            const char* chars = env->GetStringUTFChars(jflavor, nullptr);
+            result = chars ? chars : "";
+            env->ReleaseStringUTFChars(jflavor, chars);
+            env->DeleteLocalRef(jflavor);
+        }
+        return result;
+    }();
+    return flavor;
 }
 
 bool IsPortraitMode() {

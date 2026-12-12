@@ -6,78 +6,47 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <boost/optional.hpp>
-#include <boost/serialization/version.hpp>
+#include <thread>
+#include <vector>
 #include "common/common_types.h"
 #include "common/thread.h"
 #include "common/vector_math.h"
 #include "core/arm/arm_interface.h"
-#include "core/cheats/cheats.h"
-#include "core/hle/service/apt/applet_manager.h"
-#include "core/hle/service/plgldr/plgldr.h"
-#include "core/movie.h"
 #include "core/perf_stats.h"
 
 namespace Frontend {
 class EmuWindow;
 class ImageInterface;
-class MiiSelector;
-class SoftwareKeyboard;
 } // namespace Frontend
 
-namespace Memory {
-class MemorySystem;
+namespace Os {
+class Mem;
 }
 
-namespace AudioCore {
-class DspInterface;
+namespace AcnlAudio {
+class SoundChip;
 }
 
-namespace Core::RPC {
-class Server;
-}
-
-namespace Service {
-namespace SM {
-class ServiceManager;
-}
-namespace FS {
-class ArchiveManager;
-}
-} // namespace Service
-
-namespace Kernel {
-class KernelSystem;
-struct New3dsHwCapabilities;
-enum class MemoryMode : u8;
-} // namespace Kernel
-
-namespace VideoDumper {
-class Backend;
-}
-
-namespace VideoCore {
+namespace AcnlVideo {
 class CustomTexManager;
 class GPU;
-} // namespace VideoCore
+} // namespace AcnlVideo
 
-namespace Pica {
-class DebugContext;
-}
-
-namespace Loader {
-class AppLoader;
+namespace Os {
+class Clock;
 }
 
 namespace Core {
 
 class ARM_Interface;
-class ExclusiveMonitor;
-class Timing;
 
+/// ACNL recomp: what is left of the emulator's core object. The game runs on the recomp's own system (its kernel,
+/// loader, services and storage: arm/recomp/os); this holds the parts that system stands on: the CPU cores, the
+/// RAM, the timer queue, and the emulator's graphics and sound code.
 class System {
 public:
     /**
@@ -116,23 +85,11 @@ public:
     ~System();
 
     /**
-     * Run the core CPU loop
-     * This function runs the core for the specified number of CPU instructions before trying to
-     * update hardware. This is much faster than SingleStep (and should be equivalent), as the CPU
-     * is not required to do a full dispatch with each instruction. NOTE: the number of instructions
-     * requested is not guaranteed to run, as this will be interrupted preemptively if a hardware
-     * update is requested (e.g. on a thread switch).
-     * @param tight_loop If false, the CPU single-steps.
+     * Run the core CPU loop: one turn of the recomp's own kernel over the cores.
+     * @param tight_loop Unused (the own kernel always runs full slices).
      * @return Result status, indicating whethor or not the operation succeeded.
      */
     [[nodiscard]] ResultStatus RunLoop(bool tight_loop = true);
-
-    /**
-     * Runs one pass of all the work that must happen on the emulation thread outside of guest
-     * execution (such as GDB or scripting requests). Called by RunLoop between slices and from
-     * the frame limiter.
-     */
-    void ProcessPendingWork();
 
     /**
      * Runs ProcessPendingWork until the deadline, sleeping in between until either the deadline
@@ -147,26 +104,18 @@ public:
      */
     void NotifyPendingWork();
 
-    /**
-     * Step the CPU one instruction
-     * @return Result status, indicating whethor or not the operation succeeded.
-     */
-    [[nodiscard]] ResultStatus SingleStep();
-
     /// Shutdown the emulated system.
-    void Shutdown(bool is_deserializing = false);
+    void Shutdown();
 
     /// Shutdown and then load again
     void Reset();
 
-    enum class Signal : u32 { None, Shutdown, Reset, Save, Load };
+    enum class Signal : u32 { None, Shutdown, Reset };
 
     bool SendSignal(Signal signal, u32 param = 0);
 
     /// Request reset of the system
-    void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
-        m_chainloadpath = chainload;
-        m_mem_mode = mem_mode;
+    void RequestReset() {
         SendSignal(Signal::Reset);
     }
 
@@ -199,26 +148,12 @@ public:
 
     [[nodiscard]] PerfStats::Results GetAndResetPerfStats();
 
-    void ReportArticTraffic(u32 bytes) {
-        if (perf_stats) {
-            perf_stats->AddArticBaseTraffic(bytes);
-        }
-    }
-
-    void ReportPerfArticEvent(PerfStats::PerfArticEventBits event, bool set) {
-        if (perf_stats) {
-            perf_stats->ReportPerfArticEvent(event, set);
-        }
-    }
-
     [[nodiscard]] PerfStats::Results GetLastPerfStats();
 
     double GetStableFrameTimeScale();
 
-    /**
-     * Gets a reference to the emulated CPU.
-     * @returns A reference to the emulated CPU.
-     */
+    /// For the recomp's own loop over the cores: which core counts as the running one.
+    void SetRunningCore(u32 core_id);
 
     [[nodiscard]] ARM_Interface& GetRunningCore() {
         return *running_core;
@@ -229,7 +164,6 @@ public:
      * @param core_id The id of the core requested.
      * @returns A reference to the emulated CPU.
      */
-
     [[nodiscard]] ARM_Interface& GetCore(u32 core_id) {
         return *cpu_cores[core_id];
     };
@@ -248,80 +182,30 @@ public:
         }
     }
 
-    /**
-     * Gets a reference to the emulated DSP.
-     * @returns A reference to the emulated DSP.
-     */
-    [[nodiscard]] AudioCore::DspInterface& DSP() {
-        return *dsp_core;
+    /// The stand-in for the console's sound chip (acnl_audio/sound_chip.h; it was the emulator's DSP()).
+    [[nodiscard]] AcnlAudio::SoundChip& Sound() {
+        return *sound_chip;
     }
 
-    [[nodiscard]] VideoCore::GPU& GPU();
+    [[nodiscard]] AcnlVideo::GPU& GPU();
 
-    /**
-     * Gets a reference to the service manager.
-     * @returns A reference to the service manager.
-     */
-    [[nodiscard]] Service::SM::ServiceManager& ServiceManager();
-
-    /**
-     * Gets a const reference to the service manager.
-     * @returns A const reference to the service manager.
-     */
-    [[nodiscard]] const Service::SM::ServiceManager& ServiceManager() const;
-
-    /// Gets a reference to the archive manager
-    [[nodiscard]] Service::FS::ArchiveManager& ArchiveManager();
-
-    /// Gets a const reference to the archive manager
-    [[nodiscard]] const Service::FS::ArchiveManager& ArchiveManager() const;
-
-    /// Gets a reference to the kernel
-    [[nodiscard]] Kernel::KernelSystem& Kernel();
-
-    /// Gets a const reference to the kernel
-    [[nodiscard]] const Kernel::KernelSystem& Kernel() const;
-
-    /// Get kernel is running
-    [[nodiscard]] bool KernelRunning();
-
-    /// Gets a reference to the timing system
-    [[nodiscard]] Timing& CoreTiming();
+    /// The game's clock and timer queue (arm/recomp/os/os_clock.h)
+    [[nodiscard]] ::Os::Clock& Clock();
 
     /// Gets a const reference to the timing system
-    [[nodiscard]] const Timing& CoreTiming() const;
+    [[nodiscard]] const ::Os::Clock& Clock() const;
 
-    /// Gets a reference to the memory system
-    [[nodiscard]] Memory::MemorySystem& Memory();
+    /// The game's memory (arm/recomp/os/os_mem.h)
+    [[nodiscard]] Os::Mem& Memory();
 
     /// Gets a const reference to the memory system
-    [[nodiscard]] const Memory::MemorySystem& Memory() const;
-
-    /// Gets a reference to the cheat engine
-    [[nodiscard]] Cheats::CheatEngine& CheatEngine();
-
-    /// Gets a const reference to the cheat engine
-    [[nodiscard]] const Cheats::CheatEngine& CheatEngine() const;
+    [[nodiscard]] const Os::Mem& Memory() const;
 
     /// Gets a reference to the custom texture cache system
-    [[nodiscard]] VideoCore::CustomTexManager& CustomTexManager();
+    [[nodiscard]] AcnlVideo::CustomTexManager& CustomTexManager();
 
     /// Gets a const reference to the custom texture cache system
-    [[nodiscard]] const VideoCore::CustomTexManager& CustomTexManager() const;
-
-    /// Gets a reference to the movie recorder
-    [[nodiscard]] Core::Movie& Movie();
-
-    /// Gets a const reference to the movie recorder
-    [[nodiscard]] const Core::Movie& Movie() const;
-
-    /// Video Dumper interface
-
-    void RegisterVideoDumper(std::shared_ptr<VideoDumper::Backend> video_dumper);
-
-    [[nodiscard]] std::shared_ptr<VideoDumper::Backend> GetVideoDumper() const {
-        return video_dumper;
-    }
+    [[nodiscard]] const AcnlVideo::CustomTexManager& CustomTexManager() const;
 
     std::unique_ptr<PerfStats> perf_stats;
     FrameLimiter frame_limiter;
@@ -337,22 +221,9 @@ public:
         return status_details;
     }
 
-    [[nodiscard]] Loader::AppLoader& GetAppLoader() const {
-        return *app_loader;
-    }
-
-    /// Frontend Applets
-
-    void RegisterMiiSelector(std::shared_ptr<Frontend::MiiSelector> mii_selector);
-
-    void RegisterSoftwareKeyboard(std::shared_ptr<Frontend::SoftwareKeyboard> swkbd);
-
-    [[nodiscard]] std::shared_ptr<Frontend::MiiSelector> GetMiiSelector() const {
-        return registered_mii_selector;
-    }
-
-    [[nodiscard]] std::shared_ptr<Frontend::SoftwareKeyboard> GetSoftwareKeyboard() const {
-        return registered_swkbd;
+    /// The running game's title ID (read by the recomp's own loader, known from the start of Load).
+    [[nodiscard]] u64 TitleId() const {
+        return title_id;
     }
 
     /// Image interface
@@ -379,38 +250,8 @@ public:
                (mic_permission_granted = mic_permission_func());
     }
 
-    enum class SaveStateStatus {
-        NONE,
-        LOADING,
-        SAVING,
-    };
-
-    SaveStateStatus GetSaveStateStatus() {
-        return save_state_status;
-    }
-
-    void SaveState(u32 slot) const;
-
-    void LoadState(u32 slot);
-
-    std::vector<u8> SaveStateBuffer() const;
-
-    bool LoadStateBuffer(std::vector<u8> buffer);
-
     /// Applies any changes to settings to this core instance.
     void ApplySettings();
-
-    void RegisterAppLoaderEarly(std::unique_ptr<Loader::AppLoader>& loader);
-
-    void InsertCartridge(const std::string& path);
-
-    void EjectCartridge();
-
-    const std::string& GetCartridge() const {
-        return inserted_cartridge;
-    }
-
-    bool IsInitialSetup();
 
     // This returns the 3DS notification LED RGB value.
     // Keep in mind this is used as a PWM duty cycle on real HW,
@@ -433,24 +274,6 @@ public:
         info_led_color_changed = func;
     }
 
-    void SetDebugNextProcessFlag() {
-        debug_next_process = true;
-    }
-
-    bool GetDebugNextProcessFlag() {
-        return debug_next_process;
-    }
-
-    void ClearDebugNextProcessFlag() {
-        debug_next_process = false;
-    }
-
-    void DebugUnscheduleAllThreadsFromFrontend(bool unschedule);
-
-    void SetGDBPortOverride(int port) {
-        override_gdb_port = port;
-    }
-
     void RegisterCoreLoopThreadId() {
         core_loop_thread_id = std::this_thread::get_id();
     }
@@ -464,71 +287,37 @@ private:
      * Initialize the emulated system.
      * @param emu_window Reference to the host-system window used for video output and keyboard
      *                   input.
-     * @param system_mode The system mode.
+     * @param memory_mode The console's memory mode for the game (picked by the recomp's own loader).
      * @return ResultStatus code, indicating if the operation succeeded.
      */
     [[nodiscard]] ResultStatus Init(Frontend::EmuWindow& emu_window,
-                                    Frontend::EmuWindow* secondary_window,
-                                    Kernel::MemoryMode memory_mode, u32 num_cores);
+                                    Frontend::EmuWindow* secondary_window, u32 memory_mode,
+                                    u32 num_cores);
 
     /// Reschedule the core emulation
     void Reschedule();
-
-    /// AppLoader used to load the current executing application
-    std::unique_ptr<Loader::AppLoader> app_loader;
-
-    // Temporary app loader passed from frontend
-    std::unique_ptr<Loader::AppLoader> early_app_loader;
-
-    /// Path for current inserted cartridge
-    std::string inserted_cartridge;
 
     /// ARM11 CPU core
     std::vector<std::shared_ptr<ARM_Interface>> cpu_cores;
     ARM_Interface* running_core = nullptr;
 
-    /// DSP core
-    std::unique_ptr<AudioCore::DspInterface> dsp_core;
+    /// The sound chip's stand-in
+    std::unique_ptr<AcnlAudio::SoundChip> sound_chip;
 
     /// When true, signals that a reschedule should happen
     bool curr_core_reschedule_pending{};
 
-    std::unique_ptr<VideoCore::GPU> gpu;
-
-    /// Service manager
-    std::unique_ptr<Service::SM::ServiceManager> service_manager;
-
-    /// Frontend applets
-    std::shared_ptr<Frontend::MiiSelector> registered_mii_selector;
-    std::shared_ptr<Frontend::SoftwareKeyboard> registered_swkbd;
-
-    /// Movie recorder
-    Core::Movie movie;
-
-    /// Cheats manager
-    Cheats::CheatEngine cheat_engine;
-
-    /// Video dumper backend
-    std::shared_ptr<VideoDumper::Backend> video_dumper;
+    std::unique_ptr<AcnlVideo::GPU> gpu;
 
     /// Custom texture cache system
-    std::unique_ptr<VideoCore::CustomTexManager> custom_tex_manager;
+    std::unique_ptr<AcnlVideo::CustomTexManager> custom_tex_manager;
 
     /// Image interface
     std::shared_ptr<Frontend::ImageInterface> registered_image_interface;
 
-#ifdef ENABLE_SCRIPTING
-    /// RPC Server for scripting support
-    std::unique_ptr<RPC::Server> rpc_server;
-#endif
+    std::unique_ptr<Os::Mem> memory;
+    std::unique_ptr<::Os::Clock> timing;
 
-    std::unique_ptr<Service::FS::ArchiveManager> archive_manager;
-
-    std::unique_ptr<Memory::MemorySystem> memory;
-    std::unique_ptr<Kernel::KernelSystem> kernel;
-    std::unique_ptr<Timing> timing;
-
-    std::unique_ptr<Core::ExclusiveMonitor> exclusive_monitor;
 
 private:
     static System s_instance;
@@ -537,20 +326,13 @@ private:
 
     std::atomic_bool is_powered_on{};
 
-    SaveStateStatus save_state_status = SaveStateStatus::NONE;
-    SaveStateStatus save_state_request_status = SaveStateStatus::NONE;
-    u32 save_state_slot = 0;
-    std::chrono::steady_clock::time_point save_state_request_time{};
-
     ResultStatus status = ResultStatus::Success;
     std::string status_details = "";
     /// Saved variables for reset
     Frontend::EmuWindow* m_emu_window;
     Frontend::EmuWindow* m_secondary_window;
     std::string m_filepath;
-    std::string m_chainloadpath;
-    std::optional<u8> m_mem_mode;
-    u64 title_id;
+    u64 title_id = 0;
 
     std::mutex signal_mutex;
     Signal current_signal;
@@ -561,25 +343,10 @@ private:
 
     std::function<void(bool)> on_init_callback;
 
-    boost::optional<Service::APT::DeliverArg> restore_deliver_arg;
-    boost::optional<Service::APT::SysMenuArg> restore_sys_menu_arg;
-    boost::optional<Service::PLGLDR::PLG_LDR::PluginLoaderContext> restore_plugin_context;
-    std::unique_ptr<IPCDebugger::Recorder> restore_ipc_recorder;
-    std::vector<u8> restore_wireless_reboot_info;
-
-    std::vector<u64> lle_modules;
-
     Common::Vec3<u8> info_led_color;
     std::function<void()> info_led_color_changed;
 
-    bool debug_next_process;
-    int override_gdb_port = -1;
-
     std::thread::id core_loop_thread_id{};
-
-    friend class boost::serialization::access;
-    template <typename Archive>
-    void serialize(Archive& ar, const unsigned int file_version);
 };
 
 [[nodiscard]] inline ARM_Interface& GetRunningCore() {
@@ -595,5 +362,3 @@ private:
 }
 
 } // namespace Core
-
-BOOST_CLASS_VERSION(Core::System, 1)

@@ -12,19 +12,19 @@
 #include "common/common_types.h"
 #include "core/arm/skyeye_common/arm_regformat.h"
 #include "core/arm/skyeye_common/vfp/asm_vfp.h"
-#include "core/core_timing.h"
-#include "core/memory.h"
+#include "core/arm/recomp/os/os_clock.h"
+#include "core/arm/recomp/os/os_mem.h"
 
-namespace Memory {
+namespace Os {
 struct PageTable;
-};
+}
 
 namespace Core {
 
 /// Generic ARM11 CPU interface
 class ARM_Interface : NonCopyable {
 public:
-    explicit ARM_Interface(u32 id, std::shared_ptr<Core::Timing::Timer> timer)
+    explicit ARM_Interface(u32 id, std::shared_ptr<::Os::Clock::Timer> timer)
         : timer(timer), id(id) {};
     virtual ~ARM_Interface() {}
 
@@ -89,7 +89,7 @@ public:
     virtual void ClearExclusiveState() = 0;
 
     /// Notify CPU emulation that page tables have changed
-    virtual void SetPageTable(const std::shared_ptr<Memory::PageTable>& page_table) = 0;
+    virtual void SetPageTable(const std::shared_ptr<Os::PageTable>& page_table) = 0;
 
     /**
      * Set the Program Counter to an address
@@ -193,11 +193,11 @@ public:
      */
     virtual bool HasSingleInstructionBreakAccuracy() = 0;
 
-    Core::Timing::Timer& GetTimer() {
+    ::Os::Clock::Timer& GetTimer() {
         return *timer;
     }
 
-    const Core::Timing::Timer& GetTimer() const {
+    const ::Os::Clock::Timer& GetTimer() const {
         return *timer;
     }
 
@@ -221,9 +221,9 @@ public:
 
 protected:
     // This us used for serialization. Returning nullptr is valid if page tables are not used.
-    virtual std::shared_ptr<Memory::PageTable> GetPageTable() const = 0;
+    virtual std::shared_ptr<Os::PageTable> GetPageTable() const = 0;
 
-    std::shared_ptr<Core::Timing::Timer> timer;
+    std::shared_ptr<::Os::Clock::Timer> timer;
 
     bool break_flag{};
 
@@ -283,7 +283,7 @@ private:
         ar >> timer;
         ar >> id;
         ar >> break_flag;
-        std::shared_ptr<Memory::PageTable> page_table{};
+        std::shared_ptr<Os::PageTable> page_table{};
         ar >> page_table;
         SetPageTable(page_table);
         u32 r;

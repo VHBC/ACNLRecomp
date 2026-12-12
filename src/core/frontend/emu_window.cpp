@@ -4,10 +4,10 @@
 
 #include <cmath>
 #include <mutex>
-#include "common/settings.h"
+#include "acnl_settings/settings.h"
 #include "core/3ds.h"
 #include "core/frontend/emu_window.h"
-#include "core/frontend/input.h"
+#include "core/arm/recomp/os/os_host_input.h"
 
 namespace Frontend {
 /// We need a global touch state that is shared across the different window instances
@@ -15,10 +15,10 @@ static std::weak_ptr<EmuWindow::TouchState> global_touch_state;
 
 GraphicsContext::~GraphicsContext() = default;
 
-class EmuWindow::TouchState : public Input::Factory<Input::TouchDevice>,
+class EmuWindow::TouchState : public HostInput::Factory<HostInput::TouchDevice>,
                               public std::enable_shared_from_this<TouchState> {
 public:
-    std::unique_ptr<Input::TouchDevice> Create(const Common::ParamPackage&) override {
+    std::unique_ptr<HostInput::TouchDevice> Create(const Common::ParamPackage&) override {
         return std::make_unique<Device>(shared_from_this());
     }
 
@@ -29,7 +29,7 @@ public:
     float touch_y = 0.0f;       ///< Touchpad Y-position
 
 private:
-    class Device : public Input::TouchDevice {
+    class Device : public HostInput::TouchDevice {
     public:
         explicit Device(std::weak_ptr<TouchState>&& touch_state) : touch_state(touch_state) {}
         std::tuple<float, float, bool> GetStatus() const override {
@@ -109,7 +109,7 @@ void EmuWindow::CreateTouchState() {
         return;
     }
     touch_state = std::make_shared<TouchState>();
-    Input::RegisterFactory<Input::TouchDevice>("emu_window", touch_state);
+    HostInput::RegisterFactory<HostInput::TouchDevice>("emu_window", touch_state);
     global_touch_state = touch_state;
 }
 

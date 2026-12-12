@@ -60,3 +60,6 @@ fastlane/Preview.html
 fastlane/screenshots
 fastlane/test_output
 fastlane/readme.md
+
+# ACNL recomp: game art (the leaf icon), never committed
+app/src/main/res/drawable-nodpi/acnl_leaf_fg.png

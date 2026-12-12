@@ -2,8 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include "core/types3ds/cam.h"
 #include "core/frontend/camera/blank_camera.h"
-#include "core/hle/service/cam/cam.h"
 
 namespace Camera {
 
