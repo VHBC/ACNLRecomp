@@ -23,7 +23,19 @@ see `LICENSE.txt` and `misc/licenses`. No game data is in this repository.
 | `src/network`, `src/web_service` | used only by the phone app's multiplayer screens |
 | `externals` | the libraries the program is built with |
 
+## Playing
+
+1. Download the latest release from this repository's
+   [Releases](https://github.com/VHBC/ACNLRecomp/releases) and unzip it anywhere.
+2. You need your own copy of Animal Crossing: New Leaf - Welcome amiibo (USA), dumped from your 3DS and decrypted
+   (`.3ds`, `.cci`, `.cxi` or `.cia`; GodMode9 can decrypt it).
+3. Drag the dump onto `ACNL.exe`, or start ACNL.exe and press Play. The first time, it offers to make the game's
+   code from your dump. This takes 5 to 20 minutes and happens once; after that the game starts straight away.
+
+The release has no game code in it: the recompiler ([acnl-recomp](https://github.com/VHBC/acnl-recomp)) comes with
+it and makes the game's code on your own computer. More in the release's `README.txt`.
+
 ## Building
 
-The build scripts, the recompiler and the tools are in the project's other repository (`acnl-recomp`); its
+The build scripts, the recompiler and the tools are in the project's other repository ([acnl-recomp](https://github.com/VHBC/acnl-recomp)); its
 `NATIVE_MODS.md` describes the build and test cycle.
